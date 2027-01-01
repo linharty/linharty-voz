@@ -40,7 +40,7 @@ static const float FC[NBANDS] = {63,80,100,125,160,200,250,315,400,500,630,800,1
 static const float LTASS[NBANDS] = {38.6f,43.5f,54.4f,57.7f,56.8f,60.2f,60.3f,59.0f,62.1f,62.1f,60.5f,
     56.8f,53.7f,53.0f,52.0f,48.7f,48.1f,46.8f,45.6f,44.5f,44.3f,43.7f,43.4f,41.3f,40.7f};
 /* voz de estudio e' mais clara que a fala media captada a 1 m */
-static const float STUDIO[NBANDS] = {0,0,0,0,0,0,0,0,0,0,0,0,.5f,1,2,3.5f,5,6,7,7.5f,8,8,8,7,4};
+static const float STUDIO[NBANDS] = {0,0,0,0,0,0,0,0,0,0,0,0,0,.5f,1,1.5f,2.5f,3,3,2.5f,2,2,1.5f,1,0};
 /* desvio de cada estilo em relacao a fala media */
 static const float STYLE[3][NBANDS] = {
  /* natural */ {0,0,0,0,0,0,0,-1,-1.5f,-1.5f,-1,0,0,0,.5f,1,1.5f,2,2,2,1.5f,1,1,1,0},
@@ -107,8 +107,8 @@ static void tone_update(Dsp *d,const DspParams *p,const float *pw,int speech){
     float s[NBANDS];
     for(int k=0;k<NBANDS;k++){
         float l=k?want[k-1]:want[k],r=k<NBANDS-1?want[k+1]:want[k];
-        float up=k<5?4.0f:k>23?5.0f:k>14?12.0f:8.0f;
-        s[k]=clampf((0.25f*l+0.5f*want[k]+0.25f*r-m)*0.9f,-9,up)*conf; }
+        float up=k<5?3.0f:k>20?4.5f:k>14?7.0f:5.0f;   /* pouco reforco: voz natural */
+        s[k]=clampf((0.25f*l+0.5f*want[k]+0.25f*r-m)*0.75f,-7,up)*conf; }
     for(int k=0;k<NBANDS;k++) d->eqb[k]+=(s[k]-d->eqb[k])*0.03f;
     int k=0;
     for(int i=0;i<NB;i++){ float f=i*FS/NF,g;
@@ -163,7 +163,7 @@ static void spectral(Dsp *d,const DspParams *p,const float *x,float *y,int speec
         d->ola[i]=r[i+FR]*d->win[i+FR]/NF; } }
 
 void dsp_process(Dsp *d,const DspParams *p,const float *in,float *out){
-    float x[FR],den[FR],cur[FR]; const float noise=p->noise,maxg=p->max_gain_db,sh=p->shine;
+    float x[FR],den[FR],cur[FR]; const float noise=p->noise,maxg=p->longe?50:36,sh=p->shine;
     for(int i=0;i<FR;i++) x[i]=bq(&d->hp2,bq(&d->hp1,in[i]))*32768.0f;
     float rn[FR],e=0,vad=rnnoise_process_frame(d->rn,rn,x),p0=d->pre;
     for(int i=0;i<FR;i++) e+=x[i]*x[i];
@@ -178,7 +178,9 @@ void dsp_process(Dsp *d,const DspParams *p,const float *in,float *out){
     memmove(d->rnl,d->rnl+FR,(NN_DELAY-RN_DELAY)*sizeof(float)); memcpy(d->rnl+NN_DELAY-RN_DELAY,rn,sizeof rn);
     Nn *nn=d->nn;
     if(!nn||nn_process(nn,x,den)){ d->nn=NULL; memcpy(den,d->rnl,sizeof den); }
-    for(int i=0;i<FR;i++) den[i]=noise*den[i]+(1-noise)*d->dry[i];
+    /* em dB: 0% = original, 50% = -20 dB de ruido, 100% = -45 dB */
+    float leak=noise<0.02f?1:db2lin(-(4+41*noise)+4*(1-noise));
+    for(int i=0;i<FR;i++) den[i]=(1-leak)*den[i]+leak*d->dry[i];
     for(int k=LAG;k>0;k--) d->vads[k]=d->vads[k-1];
     d->vads[0]=vad; d->vad=vad;
     e=0; for(int i=0;i<FR;i++) e+=den[i]*den[i];
@@ -187,20 +189,21 @@ void dsp_process(Dsp *d,const DspParams *p,const float *in,float *out){
     /* nivelador: mede so a fala; no silencio segura o ganho */
     e=0; for(int i=0;i<FR;i++) e+=cur[i]*cur[i];
     float rdb=10*log10f(e/FR+1e-13f),cv=d->vads[LAG];
-    const float pw=p->power,tgt=-19+4*pw;
+    const float pw=p->power,tgt=-36+22*p->volume;
     if(cv>(p->longe?0.45f:0.6f)&&rdb-d->pre_db>(p->longe?-92:-75)){
         if(!d->seen){ d->env_db=rdb; d->seen=1; }
-        float tau=rdb>d->env_db?0.12f:p->longe?0.35f:1.1f;
+        float tau=rdb>d->env_db?0.12f:p->longe?0.8f:1.8f;
         d->env_db+=(rdb-d->env_db)*(1-expf(-0.01f/tau)); }
     float g=d->seen?clampf(tgt-d->env_db,-12-d->pre_db,maxg-d->pre_db):0;
     d->gain_db+=(g-d->gain_db)*0.15f;
     /* porta guiada pela deteccao de voz, nao pelo volume */
     float ov=0; for(int k=0;k<=LAG;k++) if(d->vads[k]>ov) ov=d->vads[k];
     if(ov>0.35f) d->hang=25; else if(d->hang>0) d->hang--;
-    float gt=d->hang>0?1.0f:db2lin(-24*noise),g0=d->gate;
+    float gt=d->hang>0?1.0f:db2lin(-14*noise),g0=d->gate;
     d->gate=gt>g0?gt:g0+(gt-g0)*0.12f;
     float l0=d->lin*g0,l1; d->lin=db2lin(d->gain_db); l1=d->lin*d->gate;
 
+    const float dessT=db2lin(tgt)*0.75f;
     const float ca=1-expf(-1/(0.004f*FS)),cr=1-expf(-1/(0.12f*FS)),rr=1-expf(-1/(0.08f*FS));
     const float ea=1-expf(-1/(0.002f*FS)),er=1-expf(-1/(0.05f*FS)),top=0.84f;
     for(int i=0;i<FR;i++){
@@ -208,15 +211,16 @@ void dsp_process(Dsp *d,const DspParams *p,const float *in,float *out){
         /* de-esser: segura o "sss" so quando passa do ponto */
         float s=bq(&d->ess_hp,y); a=fabsf(s);
         d->ess_f+=(a-d->ess_f)*(a>d->ess_f?ea:er);
-        const float T=0.15f;
+        const float T=dessT;
         float over,eg=d->ess_f>T?clampf(powf(T/d->ess_f,0.65f),0.3f,1):1;
         d->ess_g+=(eg-d->ess_g)*(eg<d->ess_g?ea:er);
         y-=s*(1-d->ess_g);
         /* compressor 3:1 com joelho, +3 dB */
         a=fabsf(y); d->comp_env+=(a-d->comp_env)*(a>d->comp_env?ca:cr);
-        over=lin2db(d->comp_env)+18+5*pw;
+        /* limiar acompanha o volume: aumentar o volume nao esmaga a voz */
+        over=lin2db(d->comp_env)-tgt-5+7*pw;
         over=over<-4?0:over<4?(over+4)*(over+4)/16:over;
-        y*=db2lin(3+7.5f*pw-over*(0.667f+0.1f*pw));
+        y*=db2lin(3.5f*pw-over*(0.4f+0.3f*pw));
         /* harmonicos: saturacao leve (corpo) + excitador (brilho acima de 5 kHz) */
         if(sh>0.001f){
             float dr=1+1.2f*sh,t=tanhf(y*dr+0.12f*sh);

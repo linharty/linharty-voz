@@ -7,7 +7,7 @@ typedef struct Dsp Dsp;
 enum { V_NATURAL, V_RADIO, V_JOGO };
 /* controles, podem mudar a qualquer momento */
 typedef struct {
-    volatile float max_gain_db;  /* 0..60: quanto pode aumentar a voz */
+    volatile float volume;       /* 0..1: volume final da voz (o ganho e' automatico) */
     volatile float noise;        /* 0..1: remocao de ruido   */
     volatile float echo;         /* 0..1: reducao do eco do quarto */
     volatile float tone;         /* 0..1: correcao automatica de timbre */

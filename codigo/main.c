@@ -56,7 +56,7 @@ static Dev caps[32], plays[32]; static int ncap, nplay, cur = -1, cable = -1;
 static WCHAR want_mic[256], dir[MAX_PATH], ini[MAX_PATH];
 static ma_device dcap, dout, dtest; static BOOL cap_on, out_on, test_on, cap_err;
 static Dsp *volatile dsp; static Nn *rede; static volatile float rede_ms; static volatile LONG rede_lenta; static Ring ring;
-static DspParams P = {45, 0.9f, 0.5f, 0.7f, 0.35f, 0.5f, 0.3f, 1, V_NATURAL};
+static DspParams P = {0.6f, 0.8f, 0.4f, 0.6f, 0.1f, 0.2f, 0.15f, 1, V_NATURAL};
 static volatile LONG enabled = 1, restart_req, closing, ticks;
 static volatile float lvl_in, lvl_out;
 static float vu_in = -60, vu_out = -60, shown_gain;
@@ -218,21 +218,22 @@ static void load_cfg(void) {
     /* UTF-16 para aceitar nomes com acento */
     if (GetFileAttributesW(ini) == INVALID_FILE_ATTRIBUTES) { FILE *f = _wfopen(ini, L"wb"); if (f) { fwrite("\xFF\xFE", 1, 2, f); fclose(f); } }
     GetPrivateProfileStringW(L"voz", L"mic", L"", want_mic, 256, ini);
-    P.max_gain_db = clampf1(rd(L"volume", P.max_gain_db), 0, 60); P.noise = clampf1(rd(L"ruido", P.noise), 0, 1);
-    P.echo = clampf1(rd(L"eco", P.echo), 0, 1); P.tone = clampf1(rd(L"timbre", P.tone), 0, 1); P.shine = clampf1(rd(L"brilho", P.shine), 0, 1);
+    /* a 1.3 refez as regulagens: valores antigos nao servem mais, so o perfil e as escolhas ficam */
+    BOOL v3 = rd(L"versao", 1) > 2.5f;
+    if (v3) { P.volume = clampf1(rd(L"volume", P.volume), 0, 1); P.noise = clampf1(rd(L"ruido", P.noise), 0, 1); P.echo = clampf1(rd(L"eco", P.echo), 0, 1);
+        P.tone = clampf1(rd(L"timbre", P.tone), 0, 1); P.shine = clampf1(rd(L"brilho", P.shine), 0, 1); P.power = clampf1(rd(L"potencia", P.power), 0, 1); P.bass = clampf1(rd(L"grave", P.bass), 0, 1); }
     P.voice = (int)clampf1(rd(L"estilo", 0), 0, 2); enabled = rd(L"ligado", 1) > 0.5f;
     told_tray = rd(L"bandeja", 0) > 0.5f;
-    P.power = clampf1(rd(L"potencia", P.power), 0, 1); P.bass = clampf1(rd(L"grave", P.bass), 0, 1); P.longe = rd(L"distancia", 1) > 0.5f;
-    if (rd(L"versao", 1) < 1.5f && P.max_gain_db > 0) P.max_gain_db = 45; /* a v1 ia so ate 36 */
+    P.longe = rd(L"distancia", 1) > 0.5f;
     WCHAR b[600]; float pr[NBANDS]; int n = 0; GetPrivateProfileStringW(L"voz", L"perfil", L"", b, 600, ini);
     WCHAR *q = b; while (*q && n < NBANDS) { WCHAR *e; float v = (float)wcstod(q, &e); if (e == q) break; pr[n++] = powf(10, v/10); q = *e ? e+1 : e; }
-    if (n == NBANDS) dsp_set_profile(dsp, pr);
+    if (n == NBANDS && v3) dsp_set_profile(dsp, pr);
     HKEY k; if (!RegOpenKeyExW(HKEY_CURRENT_USER, RUNKEY, 0, KEY_READ, &k)) { autostart = !RegQueryValueExW(k, L"LinhartyVoz", 0, 0, 0, 0); RegCloseKey(k); }
 }
 static void save_cfg(void) {
     WritePrivateProfileStringW(L"voz", L"mic", want_mic, ini);
-    wr(L"volume", P.max_gain_db); wr(L"ruido", P.noise); wr(L"eco", P.echo); wr(L"timbre", P.tone); wr(L"brilho", P.shine);
-    wr(L"estilo", (float)P.voice); wr(L"potencia", P.power); wr(L"distancia", (float)P.longe); wr(L"grave", P.bass); wr(L"versao", 2); wr(L"ligado", (float)enabled); wr(L"bandeja", (float)told_tray);
+    wr(L"volume", P.volume); wr(L"ruido", P.noise); wr(L"eco", P.echo); wr(L"timbre", P.tone); wr(L"brilho", P.shine);
+    wr(L"estilo", (float)P.voice); wr(L"potencia", P.power); wr(L"distancia", (float)P.longe); wr(L"grave", P.bass); wr(L"versao", 3); wr(L"ligado", (float)enabled); wr(L"bandeja", (float)told_tray);
     float pr[NBANDS]; if (dsp && dsp_get_profile(dsp, pr)) { WCHAR b[600] = L""; for (int i = 0; i < NBANDS; i++) { WCHAR t[24]; swprintf(t, 24, L"%d,", (int)(10*log10f(pr[i]+1e-9f))); wcscat(b, t); }
         WritePrivateProfileStringW(L"voz", L"perfil", b, ini); }
 }
@@ -283,8 +284,8 @@ static void meter(const WCHAR *n, float y, float db, ARGB c) {
     float v = (db + 60) / 60; v = v < 0 ? 0 : v > 1 ? 1 : v; if (v > 0.02f) box(92, y-4, 252*v, 8, 4, c);
 }
 static const WCHAR *SN[7] = {L"Volume", L"Potência", L"Grave", L"Tirar ruído", L"Tirar eco", L"Corrigir timbre", L"Brilho"};
-static float sget(int i) { return i == 0 ? P.max_gain_db/60 : i == 1 ? P.power : i == 2 ? P.bass : i == 3 ? P.noise : i == 4 ? P.echo : i == 5 ? P.tone : P.shine; }
-static void sset(int i, float v) { v = clampf1(v, 0, 1); if (i == 0) P.max_gain_db = v*60; else if (i == 1) P.power = v; else if (i == 2) P.bass = v; else if (i == 3) P.noise = v; else if (i == 4) P.echo = v; else if (i == 5) P.tone = v; else P.shine = v; }
+static float sget(int i) { return i == 0 ? P.volume : i == 1 ? P.power : i == 2 ? P.bass : i == 3 ? P.noise : i == 4 ? P.echo : i == 5 ? P.tone : P.shine; }
+static void sset(int i, float v) { v = clampf1(v, 0, 1); if (i == 0) P.volume = v; else if (i == 1) P.power = v; else if (i == 2) P.bass = v; else if (i == 3) P.noise = v; else if (i == 4) P.echo = v; else if (i == 5) P.tone = v; else P.shine = v; }
 static void paint(HDC dc) {
     WCHAR b[160]; memset(hit, 0, sizeof hit); GdipCreateFromHDC(dc, &g); GdipSetSmoothingMode(g, 4); GdipSetTextRenderingHint(g, 4);
     box(-4, -4, W0+8, H0+8, 1, BG);
@@ -316,14 +317,14 @@ static void paint(HDC dc) {
     for (int i = 0; i < 7; i++) { float y = 326 + i*39.0f, v = sget(i); area(I_S0+i, 142, y-16, 224, 32);
         text(SN[i], 32, y-11, 112, 22, 12.5f, FALSE, TXT, 0); box(150, y-3, 204, 6, 3, LINE); box(150, y-3, 204*v, 6, 3, ACC);
         dot(150+204*v, y, hot == I_S0+i || drag == I_S0+i ? 9 : 7.5f, 0xFFFFFFFF);
-        if (i == 0) swprintf(b, 160, L"%d dB", (int)lroundf(P.max_gain_db)); else swprintf(b, 160, L"%d%%", (int)lroundf(v*100));
+        swprintf(b, 160, L"%d%%", (int)lroundf(v*100));
         text(b, 362, y-11, 50, 22, 12, FALSE, DIM, 2); }
     { float y = 599; area(I_FAR, 18, y-18, 404, 36); text(L"Modo distância", 32, y-11, 128, 22, 12.5f, TRUE, TXT, 0);
         text(L"para falar longe do microfone", 156, y-11, 200, 22, 11.5f, FALSE, DIM, 0);
         box(366, y-12, 42, 24, 12, P.longe ? ACC : 0xFF3D4049); dot(P.longe ? 396 : 378, y, 9, 0xFFFFFFFF); }
     /* teste */
     WCHAR t[80] = L"Gravar e comparar";
-    if (tstate == 1) { int s = TSEC - tpos/SR; if (s < 1) s = 1; swprintf(t, 80, s > TSEC/2 ? L"Fale perto… %d" : L"Agora de longe… %d", s); }
+    if (tstate == 1) { int s = TSEC - tpos/SR; if (s < 1) s = 1; swprintf(t, 80, L"Fale normal… %d", s); }
     else if (tstate == 2) wcscpy(t, L"Preparando…"); else if (tstate >= 3) wcscpy(t, tpos < TSEC*SR ? L"Tocando: ANTES" : L"Tocando: DEPOIS");
     button(I_TEST, t, 18, 633, 236, 40, TRUE);
     if (has_rec) button(I_OPEN, L"Abrir gravações", 264, 633, 158, 40, FALSE); else button(I_RELEARN, L"Reaprender voz", 264, 633, 158, 40, FALSE);
@@ -347,7 +348,7 @@ static void paint(HDC dc) {
 /* ------------------------------------------------ janela */
 #define WM_TRAY (WM_APP+1)
 #define WM_SHOWME (WM_APP+2)
-static NOTIFYICONDATAW nid; static UINT taskbar_msg;
+static NOTIFYICONDATAW nid; static ULONGLONG nasceu; static BOOL teste_queda; static UINT taskbar_msg;
 static void tray_add(void) { Shell_NotifyIconW(NIM_ADD, &nid); }
 static void mic_menu(void) {
     enumerate(); HMENU m = CreatePopupMenu();
@@ -382,6 +383,7 @@ static LRESULT CALLBACK proc(HWND h, UINT m, WPARAM w, LPARAM l) {
         if (n % 50 == 0) { BOOL stuck = cap_on && last == ticks; last = ticks; if (!out_on && cap_on && !in_menu) { enumerate(); if (cable >= 0) restart_req = 1; }
             if (!in_menu && (restart_req || stuck || !cap_on)) { if (tstate == 1) tstate = 0; if (tstate == 0) audio_start(); } }
         if (n % 1500 == 0) save_cfg();
+        if (teste_queda && GetTickCount64() - nasceu > 32000) RaiseException(0xE0000001, 0, 0, NULL);
         if (n == 250 || n % 540000 == 0) procura(FALSE);   /* ao abrir e a cada 6 h */
         { static LONG avisou; if (upd == U_NOVA && !avisou) { avisou = 1; if (!IsWindowVisible(h)) { nid.uFlags |= NIF_INFO; swprintf(nid.szInfoTitle, 64, L"Linharty Voz %ls disponível", upd_v); wcsncpy(nid.szInfo, upd_notas[0] ? upd_notas : L"Abra o programa e clique em Atualizar.", 200); Shell_NotifyIconW(NIM_MODIFY, &nid); nid.uFlags &= ~NIF_INFO; } } }
         if (IsWindowVisible(h) && !IsIconic(h)) InvalidateRect(h, NULL, FALSE);
@@ -409,13 +411,26 @@ static LRESULT CALLBACK proc(HWND h, UINT m, WPARAM w, LPARAM l) {
 }
 static GP font(int id) { HRSRC r = FindResourceW(0, MAKEINTRESOURCEW(id), (LPCWSTR)RT_RCDATA); GP c = 0, f = 0; int n = 0; if (!r) return 0;
     GdipNewPrivateFontCollection(&c); GdipPrivateAddMemoryFont(c, LockResource(LoadResource(0, r)), (int)SizeofResource(0, r)); GdipGetFontCollectionFamilyList(c, 1, &f, &n); return f; }
+/* se algo der errado: anota o motivo e volta sozinho, para voce nao ficar mudo no jogo */
+static LONG WINAPI caiu(EXCEPTION_POINTERS *e) {
+    static LONG uma; if (InterlockedExchange(&uma, 1)) return EXCEPTION_EXECUTE_HANDLER;
+    WCHAR f[MAX_PATH + 16], me[MAX_PATH], c[MAX_PATH + 32]; _snwprintf(f, MAX_PATH + 16, L"%ls\\erro.txt", dir); GetModuleFileNameW(NULL, me, MAX_PATH);
+    HANDLE h = CreateFileW(f, FILE_APPEND_DATA, 7, 0, OPEN_ALWAYS, 0, 0); if (h != INVALID_HANDLE_VALUE) { char b[200]; SYSTEMTIME t; GetLocalTime(&t); DWORD w;
+        HMODULE m = NULL; GetModuleHandleExW(6, (LPCWSTR)e->ExceptionRecord->ExceptionAddress, &m); char mn[64] = ""; WCHAR mw[MAX_PATH] = L""; if (m) GetModuleFileNameW(m, mw, MAX_PATH); WCHAR *q = wcsrchr(mw, '\\'); if (q) WideCharToMultiByte(CP_UTF8, 0, q + 1, -1, mn, 64, 0, 0);
+        int n = snprintf(b, 200, "%04d-%02d-%02d %02d:%02d:%02d %ls codigo %08lx em %s+%llx\r\n", t.wYear, t.wMonth, t.wDay, t.wHour, t.wMinute, t.wSecond, VERSAO, (unsigned long)e->ExceptionRecord->ExceptionCode, mn, (unsigned long long)((char*)e->ExceptionRecord->ExceptionAddress - (char*)m)); WriteFile(h, b, (DWORD)n, &w, 0); CloseHandle(h); }
+    if (GetTickCount64() - nasceu > 30000) { Shell_NotifyIconW(NIM_DELETE, &nid); STARTUPINFOW si = {sizeof si}; PROCESS_INFORMATION pi; _snwprintf(c, MAX_PATH + 32, L"\"%ls\" --bandeja --voltou", me); CreateProcessW(me, c, 0, 0, FALSE, 0, 0, 0, &si, &pi); }
+    TerminateProcess(GetCurrentProcess(), 1); return EXCEPTION_EXECUTE_HANDLER;
+}
 int WINAPI wWinMain(HINSTANCE hi, HINSTANCE p0, LPWSTR cmd, int sw) {
     (void)p0; (void)sw; CoInitializeEx(NULL, COINIT_APARTMENTTHREADED);
     if (wcsstr(cmd, L"--remover")) { remove_tudo(); return 0; }
+    if (wcsstr(cmd, L"--voltou")) Sleep(1500);
     if (!instala(cmd)) return 0;
+    nasceu = GetTickCount64(); SetUnhandledExceptionFilter(caiu);
     CreateMutexW(NULL, FALSE, L"LinhartyVoz.Unico");
     if (GetLastError() == ERROR_ALREADY_EXISTS) { HWND o = FindWindowW(L"LinhartyVoz", NULL); if (o) { AllowSetForegroundWindow(ASFW_ANY); PostMessageW(o, WM_SHOWME, 0, 0); } return 0; }
     SetProcessDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2);
+    teste_queda = wcsstr(cmd, L"--teste-queda") != NULL;
     SetPriorityClass(GetCurrentProcess(), ABOVE_NORMAL_PRIORITY_CLASS);
     GSI si = {1, 0, 0, 0}; ULONG_PTR tk; GdiplusStartup(&tk, &si, NULL); famR = font(2); famB = font(3);
     recA = calloc(TSEC*SR, 4); recB = calloc(TSEC*SR, 4); dsp = dsp_create(); if (!recA || !recB || !dsp) return 1;
