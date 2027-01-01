@@ -48,7 +48,7 @@ G(GdipCreatePen1,ARGB,REAL,int,GP*) G(GdipDeletePen,GP) G(GdipDrawLine,GP,GP,REA
 #define SR 48000
 #define RING 32768
 #define TSEC 8
-typedef struct { float b[RING]; volatile LONG w, r; } Ring;
+typedef struct { float b[RING]; volatile ULONG w, r; } Ring;   /* sem sinal: pode dar a volta (12 h ligado) */
 typedef struct { WCHAR name[256]; ma_device_id id; } Dev;
 
 static HWND hw; static float S = 1;
@@ -69,9 +69,14 @@ static volatile float fx_ult, fx_ms; static volatile LONG relearn; static BOOL t
 /* ------------------------------------------------ audio */
 static void push_block(void) {
     float out[FR], a = 0, b = 0;
-    if (InterlockedExchange(&relearn, 0)) { static Dsp *old; Dsp *n = dsp_create(); if (n) { dsp_set_nn(n, dsp_using_nn(dsp) ? rede : NULL); dsp_destroy(old); old = dsp; dsp = n; } }
+    static BOOL renova;
+    if (InterlockedExchange(&relearn, 0) | renova) { static Dsp *old; Dsp *n = dsp_create(); float pf[NBANDS]; BOOL tem = renova && dsp_get_profile(dsp, pf); renova = FALSE; for (int i = 0; i < NBANDS && tem; i++) if (!(pf[i] >= 0 && pf[i] < 1e12f)) tem = FALSE;
+        if (n) { if (tem) dsp_set_profile(n, pf); dsp_set_nn(n, dsp_using_nn(dsp) ? rede : NULL); dsp_destroy(old); old = dsp; dsp = n; } }
     LARGE_INTEGER t0, t1, fq; QueryPerformanceFrequency(&fq); QueryPerformanceCounter(&t0);
-    dsp_process(dsp, &P, blk, out);
+    unsigned mx = __builtin_ia32_stmxcsr(); __builtin_ia32_ldmxcsr(mx | 0x8040);   /* silencio total nao pode pesar na CPU */
+    for (int i = 0; i < FR; i++) if (!(blk[i] > -8 && blk[i] < 8)) blk[i] = 0;      /* driver mandou lixo */
+    dsp_process(dsp, &P, blk, out); __builtin_ia32_ldmxcsr(mx);
+    for (int i = 0; i < FR; i++) if (!(out[i] >= -1 && out[i] <= 1)) { memset(out, 0, sizeof out); nn_reset(rede); renova = 1; break; }
     QueryPerformanceCounter(&t1); rede_ms += ((float)(1000.0*(t1.QuadPart-t0.QuadPart)/fq.QuadPart) - fx_ult - rede_ms) * 0.01f;
     /* PC sobrecarregado: cai para a rede leve em vez de picotar a voz */
     /* e volta sozinho para a rede boa: tenta em 10 s, depois com intervalos maiores (ate 2 min) */
@@ -94,8 +99,8 @@ static void push_block(void) {
     if (!enabled) memcpy(out, blk, sizeof out);
     for (int i = 0; i < FR; i++) { a += blk[i]*blk[i]; b += out[i]*out[i]; }
     lvl_in = 10*log10f(a/FR + 1e-9f); lvl_out = 10*log10f(b/FR + 1e-9f);
-    LONG w = ring.w;
-    if (RING - (w - ring.r) > FR) {
+    ULONG w = ring.w;
+    if ((LONG)(w - ring.r) < RING - 4*FR) {
         for (int i = 0; i < FR; i++) ring.b[(w + i) & (RING-1)] = out[i];
         MemoryBarrier(); ring.w = w + FR;
     }
@@ -104,21 +109,35 @@ static void on_cap(ma_device *d, void *o, const void *in, ma_uint32 n) {
     const float *x = in; (void)d; (void)o; ticks++;
     for (ma_uint32 i = 0; i < n; i++) { blk[nblk++] = x[i]; if (nblk == FR) { push_block(); nblk = 0; } }
 }
+/* interpolador de 16 pontos: o linear fazia os agudos oscilarem para quem ouve */
+#define IT 16
+#define IP 128
+static float itab[IP+1][IT];
+static void interp_init(void) {
+    for (int p = 0; p <= IP; p++) { double s = 0; for (int k = 0; k < IT; k++) {
+            double x = k - (IT/2 - 1) - (double)p/IP, w = 0.5 + 0.5*cos(3.14159265358979*x/(IT/2)), v = fabs(x) < 1e-9 ? 1 : sin(3.14159265358979*x)/(3.14159265358979*x);
+            itab[p][k] = fabs(x) >= IT/2 ? 0 : (float)(v*w); s += itab[p][k]; }
+        for (int k = 0; k < IT; k++) itab[p][k] /= (float)s; }
+}
+static inline float interp(ULONG r, double f) {
+    double q = f*IP; int p = (int)q; float t = (float)(q - p), y = 0; const float *a = itab[p], *b = itab[p+1];
+    for (int k = 0; k < IT; k++) y += ring.b[(r + k) & (RING-1)]*(a[k] + (b[k]-a[k])*t);
+    return y;
+}
 /* le com passo fracionario: microfone e cabo virtual tem relogios diferentes */
 static double frac; static BOOL primed; static float fill;
 static void on_out(ma_device *d, void *o, const void *in, ma_uint32 n) {
     float *y = o; (void)d; (void)in; const float target = 1200;
-    LONG have = ring.w - ring.r; MemoryBarrier();
+    LONG have = (LONG)(ring.w - ring.r); MemoryBarrier();
     if (!primed) { if (have < target + n) { memset(y, 0, n*2*sizeof(float)); return; } primed = TRUE; fill = target; frac = 0; ring.r = ring.w - (LONG)target - n; have = (LONG)target + n; }
     if (have > 7200) { ring.r = ring.w - (LONG)target - n; have = (LONG)target + n; fill = target; }
     fill += ((have - (float)n) - fill) * 0.02f;
     double step = 1 + fmax(-0.004, fmin(0.004, (fill - target) * 4e-6));
-    LONG r = ring.r;
+    ULONG r = ring.r;
     for (ma_uint32 i = 0; i < n; i++) {
         float v = 0;
-        if (ring.w - r >= 2) {
-            float a = ring.b[r & (RING-1)], b = ring.b[(r+1) & (RING-1)];
-            v = a + (b - a) * (float)frac; frac += step;
+        if ((LONG)(ring.w - r) >= IT) {
+            v = interp(r, frac); frac += step;
             while (frac >= 1) { frac -= 1; r++; }
         } else primed = FALSE;
         y[2*i] = y[2*i+1] = v;
@@ -398,12 +417,13 @@ static LRESULT CALLBACK proc(HWND h, UINT m, WPARAM w, LPARAM l) {
         if (tstate == 4 && test_on) { ma_device_uninit(&dtest); test_on = FALSE; tstate = 0; }
         if (n % 50 == 0) { BOOL stuck = cap_on && last == ticks; last = ticks; if (!out_on && cap_on && !in_menu) { enumerate(); if (cable >= 0) restart_req = 1; }
             if (!in_menu && (restart_req || stuck || !cap_on)) { if (tstate == 1) tstate = 0; if (tstate == 0) audio_start(); } }
-        if (n % 1500 == 0) { save_cfg(); fx_save(); }
+        if (n % 15000 == 0) { save_cfg(); fx_save(); }   /* o que voce muda ja e salvo na hora */
         fx_tick();
         if (teste_queda && GetTickCount64() - nasceu > 32000) RaiseException(0xE0000001, 0, 0, NULL);
         if (n == 250 || n % 540000 == 0) procura(FALSE);   /* ao abrir e a cada 6 h */
         { static LONG avisou; if (upd == U_NOVA && !avisou) { avisou = 1; if (!IsWindowVisible(h)) { nid.uFlags |= NIF_INFO; swprintf(nid.szInfoTitle, 64, L"Linharty Voz %ls disponível", upd_v); wcsncpy(nid.szInfo, upd_notas[0] ? upd_notas : L"Abra o programa e clique em Atualizar.", 200); Shell_NotifyIconW(NIM_MODIFY, &nid); nid.uFlags &= ~NIF_INFO; } } }
-        if (IsWindowVisible(h) && !IsIconic(h)) InvalidateRect(h, NULL, FALSE);
+        /* atras de outra janela (jogando) redesenha pouco: a CPU fica para o jogo */
+        if (IsWindowVisible(h) && !IsIconic(h) && (GetForegroundWindow() == h || n % 12 == 0)) InvalidateRect(h, NULL, FALSE);
         return 0; }
     case WM_MOUSEMOVE: if (drag) { sset(drag-I_S0, (GET_X_LPARAM(l)/S - 150)/204); } else { int o = at(l); if (o != hot) { hot = o; InvalidateRect(h, 0, 0); } TRACKMOUSEEVENT t = {sizeof t, TME_LEAVE, h, 0}; TrackMouseEvent(&t); } return 0;
     case WM_MOUSELEAVE: hot = 0; return 0;
@@ -453,7 +473,7 @@ int WINAPI wWinMain(HINSTANCE hi, HINSTANCE p0, LPWSTR cmd, int sw) {
     SetPriorityClass(GetCurrentProcess(), ABOVE_NORMAL_PRIORITY_CLASS);
     { struct { ULONG v, c, s; } t = {1, 1, 0}; BOOL (WINAPI *f)(HANDLE, int, void*, DWORD) = (void*)GetProcAddress(GetModuleHandleW(L"kernel32.dll"), "SetProcessInformation"); if (f) f(GetCurrentProcess(), 4, &t, sizeof t); }   /* minimizado nao pode virar "economia de energia" */
     GSI si = {1, 0, 0, 0}; ULONG_PTR tk; GdiplusStartup(&tk, &si, NULL); famR = font(2); famB = font(3);
-    recA = calloc(TSEC*SR, 4); recB = calloc(TSEC*SR, 4); dsp = dsp_create(); if (!recA || !recB || !dsp) return 1;
+    interp_init(); recA = calloc(TSEC*SR, 4); recB = calloc(TSEC*SR, 4); dsp = dsp_create(); if (!recA || !recB || !dsp) return 1;
     rede = carrega_rede(); dsp_set_nn(dsp, rede);
     load_cfg(); ma_backend be[] = {ma_backend_wasapi}; ctx_ok = ma_context_init(be, 1, NULL, &ctx) == MA_SUCCESS;
     WNDCLASSEXW wc = {sizeof wc}; wc.lpfnWndProc = proc; wc.hInstance = hi; wc.lpszClassName = L"LinhartyVoz"; wc.hIcon = LoadIconW(hi, MAKEINTRESOURCEW(1)); wc.hIconSm = wc.hIcon; RegisterClassExW(&wc);

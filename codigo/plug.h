@@ -98,7 +98,7 @@ static void fx_painel(int i) {
     if (q && q[3] > q[1]) ed_size(s->ed, q[3]-q[1], q[2]-q[0]);
     ShowWindow(s->ed, SW_SHOW);
 }
-static void fx_tick(void) { for (int i = 0; i < nslot; i++) if (slots[i].ed) slots[i].f->disp(slots[i].f, FX_EDIDLE, 0, 0, 0, 0); if (fxw && IsWindowVisible(fxw)) InvalidateRect(fxw, 0, 0); }
+static void fx_tick(void) { for (int i = 0; i < nslot; i++) if (slots[i].ed) slots[i].f->disp(slots[i].f, FX_EDIDLE, 0, 0, 0, 0); static int n; if (fxw && IsWindowVisible(fxw) && ++n % 12 == 0) InvalidateRect(fxw, 0, 0); }
 
 /* ---- janela da lista */
 enum { F_MASTER = 1, F_VIDEO, F_ADD, F_PASTA, F_L0 = 10 }; /* por linha: liga, painel, sobe, tira */
