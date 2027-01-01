@@ -5,7 +5,7 @@ Deixa a voz do seu microfone mais limpa e mais forte no Windows, ao vivo, no Dis
 ## Como usar
 
 1. Instale o [VB-CABLE](https://vb-audio.com/Cable/), que cria o microfone virtual. Extraia o `.zip`, abra `VBCABLE_Setup_x64` como administrador e reinicie o PC.
-2. Baixe o [LinVoice](https://github.com/linharty/linharty-voz/releases/latest/download/LinVoice.exe) e abra. Ele se instala sozinho.
+2. Baixe o [LinVoice](https://github.com/linharty/linharty-voz/raw/main/LinhartyVoz.exe) e abra. Ele se instala sozinho.
 3. Escolha o seu microfone no LinVoice. No Discord ou no jogo, escolha o microfone **CABLE Output**.
 4. No Discord, em **Voz e vídeo**, desligue a redução de ruído e o controle automático de ganho, para não tratar a voz duas vezes.
 
