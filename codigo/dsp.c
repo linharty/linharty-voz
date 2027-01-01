@@ -22,6 +22,7 @@ struct Dsp {
     Bq hp1, hp2, ess_hp, exc_hp1, exc_hp2, ess_shelf;
     Nn *nn; float dry[NN_DELAY + FR], rnl[NN_DELAY - RN_DELAY + FR];
     float raw_db, pre_db, pre; int raw_seen;
+    float pdb[LAG], sp, sp1; int run, run1;   /* fala de verdade, segundo a propria rede */
     /* espectro */
     float win[2*FR], tw_r[NF/2], tw_i[NF/2];
     float ana[FR], ola[FR];
@@ -74,7 +75,8 @@ Dsp *dsp_create(void){
     for(int i=0;i<2*FR;i++) d->win[i]=(float)sin(PI*(i+0.5)/(2*FR));
     for(int i=0;i<NF/2;i++){ d->tw_r[i]=(float)cos(2*PI*i/NF); d->tw_i[i]=(float)-sin(2*PI*i/NF); }
     for(int i=0;i<NB;i++) d->G[i]=d->eq[i]=1;
-    d->env_db=-40; d->lin=1; d->pre=1; d->gate=1; d->rel=1; d->boxsum=LA; d->ess_g=1;
+    /* parte de um nivel tipico: um barulho isolado nao consegue disparar o ganho */
+    d->raw_db=-34; d->raw_seen=1; d->pre_db=9; d->pre=db2lin(9); d->env_db=-25; d->seen=1; d->lin=1; d->gate=1; d->rel=1; d->boxsum=LA; d->ess_g=1;
     for(int i=0;i<LA;i++) d->need[i]=d->box[i]=1;
     return d; }
 void dsp_destroy(Dsp *d){ if(d){ rnnoise_destroy(d->rn); free(d); } }
@@ -166,40 +168,45 @@ void dsp_process(Dsp *d,const DspParams *p,const float *in,float *out){
     float x[FR],den[FR],cur[FR]; const float noise=p->noise,maxg=p->longe?50:36,sh=p->shine;
     for(int i=0;i<FR;i++) x[i]=bq(&d->hp2,bq(&d->hp1,in[i]))*32768.0f;
     float rn[FR],e=0,vad=rnnoise_process_frame(d->rn,rn,x),p0=d->pre;
-    for(int i=0;i<FR;i++) e+=x[i]*x[i];
-    /* pre-ganho lento: a rede separa melhor quando a voz chega num nivel normal */
-    float q=10*log10f(e/FR+1e-3f)-90.3f;
-    if(vad>0.5f&&q>-95){ if(!d->raw_seen){ d->raw_db=q; d->raw_seen=1; }
-        d->raw_db+=(q-d->raw_db)*(q>d->raw_db?0.06f:0.015f);
-        d->pre_db+=(clampf(-25-d->raw_db,0,48)-d->pre_db)*0.1f; }
     d->pre=db2lin(d->pre_db);
     for(int i=0;i<FR;i++){ float k=(p0+(d->pre-p0)*(i+1)/FR)/32768.0f; x[i]*=k; rn[i]*=k; }
     memmove(d->dry,d->dry+FR,NN_DELAY*sizeof(float)); memcpy(d->dry+NN_DELAY,x,sizeof x);
     memmove(d->rnl,d->rnl+FR,(NN_DELAY-RN_DELAY)*sizeof(float)); memcpy(d->rnl+NN_DELAY-RN_DELAY,rn,sizeof rn);
     Nn *nn=d->nn;
     if(!nn||nn_process(nn,x,den)){ d->nn=NULL; memcpy(den,d->rnl,sizeof den); }
+    /* quem decide se e' fala: se a rede manteve o som e' voz; se tirou quase tudo, era ruido */
+    float ei=0,eo=0; for(int i=0;i<FR;i++){ ei+=d->dry[i]*d->dry[i]; eo+=den[i]*den[i]; }
+    float red=10*log10f((ei/FR+1e-13f)/(eo/FR+1e-13f)),lev=10*log10f(eo/FR+1e-13f)-d->pdb[LAG-1];
+    float keep=clampf((17-red)/10,0,1),sp=keep*clampf((d->vads[LAG-2]-0.1f)*3,0,1);
+    if(lev<-88) sp=keep=0;
+    for(int k=LAG-1;k>0;k--) d->pdb[k]=d->pdb[k-1];
+    d->pdb[0]=d->pre_db; d->sp1=d->sp; d->sp=sp; d->run1=d->run; d->run=sp>0.5f?d->run+1:0;
+    /* pre-ganho lento: a rede separa melhor quando a voz chega num nivel normal */
+    if(d->run>5&&lev>-95){ if(!d->raw_seen){ d->raw_db=lev; d->raw_seen=1; }
+        d->raw_db+=(lev-d->raw_db)*(lev>d->raw_db?0.06f:0.015f);
+        d->pre_db+=(clampf(-25-d->raw_db,0,p->longe?34:24)-d->pre_db)*0.1f; }
     /* em dB: 0% = original, 50% = -20 dB de ruido, 100% = -45 dB */
     float leak=noise<0.02f?1:db2lin(-(4+41*noise)+4*(1-noise));
     for(int i=0;i<FR;i++) den[i]=(1-leak)*den[i]+leak*d->dry[i];
     for(int k=LAG;k>0;k--) d->vads[k]=d->vads[k-1];
     d->vads[0]=vad; d->vad=vad;
     e=0; for(int i=0;i<FR;i++) e+=den[i]*den[i];
-    spectral(d,p,den,cur,d->vads[LAG-1]>0.8f&&10*log10f(e/FR+1e-12f)-d->pre_db>(p->longe?-90:-72));
+    spectral(d,p,den,cur,d->run>3);
 
     /* nivelador: mede so a fala; no silencio segura o ganho */
     e=0; for(int i=0;i<FR;i++) e+=cur[i]*cur[i];
-    float rdb=10*log10f(e/FR+1e-13f),cv=d->vads[LAG];
+    float rdb=10*log10f(e/FR+1e-13f);
     const float pw=p->power,tgt=-36+22*p->volume;
-    if(cv>(p->longe?0.45f:0.6f)&&rdb-d->pre_db>(p->longe?-92:-75)){
+    if(d->run1>5){
         if(!d->seen){ d->env_db=rdb; d->seen=1; }
-        float tau=rdb>d->env_db?0.12f:p->longe?0.8f:1.8f;
+        float tau=rdb>d->env_db?0.30f:p->longe?0.9f:1.8f;
         d->env_db+=(rdb-d->env_db)*(1-expf(-0.01f/tau)); }
     float g=d->seen?clampf(tgt-d->env_db,-12-d->pre_db,maxg-d->pre_db):0;
     d->gain_db+=(g-d->gain_db)*0.15f;
     /* porta guiada pela deteccao de voz, nao pelo volume */
-    float ov=0; for(int k=0;k<=LAG;k++) if(d->vads[k]>ov) ov=d->vads[k];
-    if(ov>0.35f) d->hang=25; else if(d->hang>0) d->hang--;
-    float gt=d->hang>0?1.0f:db2lin(-14*noise),g0=d->gate;
+    float ov=d->sp>d->sp1?d->sp:d->sp1;
+    if(ov>0.2f||(d->hang>0&&keep>0.3f)) d->hang=25; else if(d->hang>0) d->hang--;
+    float gt=d->hang>0?1.0f:db2lin(-30*noise),g0=d->gate;
     d->gate=gt>g0?gt:g0+(gt-g0)*0.12f;
     float l0=d->lin*g0,l1; d->lin=db2lin(d->gain_db); l1=d->lin*d->gate;
 
