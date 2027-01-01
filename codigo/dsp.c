@@ -20,7 +20,7 @@ typedef struct { float b0,b1,b2,a1,a2,z1,z2; } Bq;
 struct Dsp {
     DenoiseState *rn;
     Bq hp1, hp2, ess_hp, exc_hp1, exc_hp2, ess_shelf;
-    Nn *nn; float dry[NN_DELAY + FR], rnl[NN_DELAY - RN_DELAY + FR];
+    Nn *nn; int warm; float dry[NN_DELAY + FR], rnl[NN_DELAY - RN_DELAY + FR];
     float raw_db, pre_db, pre; int raw_seen;
     float pdb[LAG], sp, sp1; int run, run1;   /* fala de verdade, segundo a propria rede */
     /* espectro */
@@ -82,7 +82,7 @@ Dsp *dsp_create(void){
     return d; }
 void dsp_destroy(Dsp *d){ if(d){ rnnoise_destroy(d->rn); free(d); } }
 float dsp_gain_db(const Dsp *d){ return d->gain_db+d->pre_db; }
-void dsp_set_nn(Dsp *d,Nn *n){ d->nn=n; }
+void dsp_set_nn(Dsp *d,Nn *n){ d->warm=0; d->nn=n; }
 int dsp_using_nn(const Dsp *d){ return d->nn!=NULL; }
 float dsp_vad(const Dsp *d){ return d->vad; }
 int dsp_get_profile(const Dsp *d,float *b){ memcpy(b,d->prof,sizeof d->prof); return d->learned>=3; }
@@ -140,7 +140,7 @@ static void spectral(Dsp *d,const DspParams *p,const float *x,float *y,int speec
     fft(d,r,m,0);
     for(int i=0;i<NB;i++) pw[i]=r[i]*r[i]+m[i]*m[i]+1e-12f;
     /* anti-eco: o que soou ha mais de 40 ms e ainda decai e' quarto, nao voz */
-    float lam=p->longe?0.82f:0.78f,e=p->echo,k0=p->longe?0.95f:0.75f;
+    float lam=p->longe?0.82f:0.78f,e=0.55f*p->echo,k0=p->longe?0.95f:0.75f;
     for(int i=0;i<NB;i++){
         d->P[i]+=(pw[i]-d->P[i])*0.6f;
         d->R[i]=lam*d->R[i]+(1-lam)*d->hist[d->hp][i];
@@ -175,6 +175,9 @@ void dsp_process(Dsp *d,const DspParams *p,const float *in,float *out){
     memmove(d->rnl,d->rnl+FR,(NN_DELAY-RN_DELAY)*sizeof(float)); memcpy(d->rnl+NN_DELAY-RN_DELAY,rn,sizeof rn);
     Nn *nn=d->nn;
     if(!nn||nn_process(nn,x,den)){ d->nn=NULL; memcpy(den,d->rnl,sizeof den); }
+    else if(d->warm<60){           /* rede recem-ligada: aquece meio segundo e entra suave */
+        float a=clampf((d->warm-40)/20.0f,0,1),b=clampf((d->warm-39)/20.0f,0,1); d->warm++;
+        for(int i=0;i<FR;i++){ float k=a+(b-a)*i/FR; den[i]=den[i]*k+d->rnl[i]*(1-k); } }
     /* quem decide se e' fala: se a rede manteve o som e' voz; se tirou quase tudo, era ruido */
     float ei=0,eo=0; for(int i=0;i<FR;i++){ ei+=d->dry[i]*d->dry[i]; eo+=den[i]*den[i]; }
     float red=10*log10f((ei/FR+1e-13f)/(eo/FR+1e-13f)),lev=10*log10f(eo/FR+1e-13f)-d->pdb[LAG-1];
@@ -187,7 +190,10 @@ void dsp_process(Dsp *d,const DspParams *p,const float *in,float *out){
         d->raw_db+=(lev-d->raw_db)*(lev>d->raw_db?0.06f:0.015f);
         d->pre_db+=(clampf(-25-d->raw_db,0,p->longe?34:24)-d->pre_db)*0.1f; }
     /* em dB: 0% = original, 50% = -20 dB de ruido, 100% = -45 dB */
-    float leak=noise<0.02f?1:db2lin(-(4+41*noise)+4*(1-noise));
+    /* a limpeza simples deforma a voz quando tira demais: ali ela trabalha no maximo pela metade */
+    float top_=d->nn?0.5f:0.4f,nz=noise<top_?noise:top_,ldb=nz<0.02f?0:-(4+41*nz)+4*(1-nz),leak=db2lin(ldb);
+    /* na fala fica um fiapo do som original (voz natural); o resto sai na porta, quando voce cala */
+    float resto=noise<0.02f?0:-(4+41*noise)+4*(1-noise)-ldb; if(resto>0) resto=0;
     for(int i=0;i<FR;i++) den[i]=(1-leak)*den[i]+leak*d->dry[i];
     for(int k=LAG;k>0;k--) d->vads[k]=d->vads[k-1];
     d->vads[0]=vad; d->vad=vad;
@@ -208,7 +214,7 @@ void dsp_process(Dsp *d,const DspParams *p,const float *in,float *out){
     /* porta guiada pela deteccao de voz, nao pelo volume */
     float ov=d->sp>d->sp1?d->sp:d->sp1;
     if(ov>0.2f||(d->hang>0&&keep>0.3f)) d->hang=25; else if(d->hang>0) d->hang--;
-    float gt=d->hang>0?1.0f:db2lin(-30*noise),g0=d->gate;
+    float gt=d->hang>0?1.0f:db2lin(-30*noise+resto),g0=d->gate;
     d->gate=gt>g0?gt:g0+(gt-g0)*0.12f;
     float l0=d->lin*g0,l1; d->lin=db2lin(d->gain_db); l1=d->lin*d->gate;
 

@@ -8,4 +8,5 @@ typedef struct Nn Nn;
 Nn  *nn_create(const void *dll_path, const void *model, size_t size);
 int  nn_process(Nn *n, const float *in480, float *out480);   /* 0 = ok */
 void nn_destroy(Nn *n);
+void nn_reset(Nn *n);             /* recomeca do zero (depois de pausa ou erro) */
 #endif

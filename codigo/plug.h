@@ -4,7 +4,7 @@
 #define FX_H 560
 typedef struct { WCHAR dll[128], nome[64], par[640]; Fx *f; volatile LONG on; BOOL falhou; HWND ed; } Slot;
 static Slot slots[FXMAX]; static int nslot; static volatile LONG fx_on = 1, fx_lento; static WCHAR fx_dir[MAX_PATH], fx_msg[200];
-static SRWLOCK fx_lk = SRWLOCK_INIT; static HWND fxw; static HINSTANCE fx_hi; static HICON fx_ic; static volatile float fx_ms; static Fx *fx_vivo[64]; static void *fx_mod[64]; static WCHAR fx_nm[64][128]; static int fx_nv; static volatile BOOL fx_abrindo;
+static SRWLOCK fx_lk = SRWLOCK_INIT; static HWND fxw; static HINSTANCE fx_hi; static HICON fx_ic; static Fx *fx_vivo[64]; static void *fx_mod[64]; static WCHAR fx_nm[64][128]; static int fx_nv; static volatile BOOL fx_abrindo;
 
 /* ---- audio: nunca espera a tela; se a lista estiver mudando, pula este bloco */
 static void fx_chain(float *x, int n) {

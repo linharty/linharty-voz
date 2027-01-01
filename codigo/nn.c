@@ -22,7 +22,7 @@ struct Nn {
     float c5[WIN], s5[WIN];                 /* exp(-2 pi i k / 960) */
     int perm[WIN];
     char in0[32], in1[32], out0[32], out1[32];
-    int bad;
+    int bad; float ini[577];
 };
 
 /* FFT complexa de 960 = 2^6 * 15, recursiva com raizes tabeladas */
@@ -71,6 +71,7 @@ Nn *nn_create(const void *dll, const void *model, size_t size) {
     T(CreateTensorWithDataAsOrtValue(n->mi, n->enh, sizeof n->enh, d4, 4, ONNX_TENSOR_ELEMENT_DATA_TYPE_FLOAT, &n->vout));
     for (int i = 0; i < 2; i++) T(CreateTensorWithDataAsOrtValue(n->mi, n->st[i], n->nst*4, d1, 1, ONNX_TENSOR_ELEMENT_DATA_TYPE_FLOAT, &n->vst[i]));
     for (int i = 0; i < WIN; i++) { double s = sin(PI*(i+.5)/WIN); n->win[i] = (float)sin(PI/2*s*s); n->c5[i] = (float)cos(2*PI*i/WIN); n->s5[i] = (float)-sin(2*PI*i/WIN); }
+    memcpy(n->ini, n->st[0], sizeof n->ini);
     return n;
 fail: nn_destroy(n); return NULL;
 }
@@ -89,6 +90,11 @@ int nn_process(Nn *n, const float *in, float *out) {
     fft(n, a, z, 1, r, m, WIN, 1);
     for (int i = 0; i < HOP; i++) { out[i] = n->ola[i] + r[i]*n->win[i]/WIN; n->ola[i] = r[i+HOP]*n->win[i+HOP]/WIN; }
     return 0;
+}
+void nn_reset(Nn *n) {
+    if (!n) return;
+    memset(n->st[0], 0, n->nst*4); memset(n->st[1], 0, n->nst*4); memcpy(n->st[0], n->ini, sizeof n->ini);
+    memset(n->hist, 0, sizeof n->hist); memset(n->ola, 0, sizeof n->ola); n->cur = 0; n->bad = 0;
 }
 void nn_destroy(Nn *n) {
     if (!n) return;

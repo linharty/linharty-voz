@@ -56,7 +56,7 @@ static ma_context ctx; static BOOL ctx_ok;
 static Dev caps[32], plays[32]; static int ncap, nplay, cur = -1, cable = -1;
 static WCHAR want_mic[256], dir[MAX_PATH], ini[MAX_PATH];
 static ma_device dcap, dout, dtest; static BOOL cap_on, out_on, test_on, cap_err;
-static Dsp *volatile dsp; static Nn *rede; static volatile float rede_ms; static volatile LONG rede_lenta; static Ring ring;
+static Dsp *volatile dsp; static Nn *rede; static volatile float rede_ms; static volatile LONG q_lento, q_erro; static volatile float rede_pico; static Ring ring;
 static DspParams P = {0.6f, 0.8f, 0.4f, 0.6f, 0.1f, 0.2f, 0.15f, 1, V_NATURAL};
 static volatile LONG enabled = 1, restart_req, closing, ticks;
 static volatile float lvl_in, lvl_out;
@@ -64,7 +64,7 @@ static float vu_in = -60, vu_out = -60, shown_gain;
 static float blk[FR]; static int nblk;
 static float *recA, *recB; static volatile LONG tstate; /* 0 parado 1 gravando 2 pronto 3 tocando 4 fim */
 static volatile LONG tpos; static BOOL has_rec, autostart; static int winvol = -1;
-static volatile float fx_ult; static volatile LONG relearn; static BOOL told_tray, in_menu;
+static volatile float fx_ult, fx_ms; static volatile LONG relearn; static BOOL told_tray, in_menu;
 
 /* ------------------------------------------------ audio */
 static void push_block(void) {
@@ -74,7 +74,18 @@ static void push_block(void) {
     dsp_process(dsp, &P, blk, out);
     QueryPerformanceCounter(&t1); rede_ms += ((float)(1000.0*(t1.QuadPart-t0.QuadPart)/fq.QuadPart) - fx_ult - rede_ms) * 0.01f;
     /* PC sobrecarregado: cai para a rede leve em vez de picotar a voz */
-    static int lento; lento = rede_ms > 7.5f ? lento + 1 : 0; if (lento > 300 && dsp_using_nn(dsp)) { dsp_set_nn(dsp, NULL); rede_lenta = 1; }
+    /* e volta sozinho para a rede boa: tenta em 10 s, depois com intervalos maiores (ate 2 min) */
+    static int lento, parado, firme, espera = 1000; static BOOL usava;
+#ifdef TESTE_LENTO
+    { static int k; if (++k < 1500 && dsp_using_nn(dsp)) rede_ms += 0.12f; }
+#endif
+    if (dsp_using_nn(dsp)) {
+        usava = TRUE; lento = rede_ms > 8.5f ? lento + 1 : 0; if (++firme > 6000) espera = 1000;
+        if (lento > 300) { dsp_set_nn(dsp, NULL); q_lento++; rede_pico = rede_ms; usava = FALSE; parado = lento = 0; }
+    } else if (rede) {
+        if (usava) { q_erro++; usava = FALSE; parado = 0; }
+        if (++parado > espera) { parado = lento = firme = 0; rede_ms = 0; espera = espera*2 > 12000 ? 12000 : espera*2; nn_reset(rede); dsp_set_nn(dsp, rede); }
+    }
     if (tstate == 1) {
         LONG t = tpos;
         for (int i = 0; i < FR && t < TSEC * SR; i++, t++) { recA[t] = blk[i]; recB[t] = out[i]; }
@@ -235,6 +246,7 @@ static void save_cfg(void) {
     WritePrivateProfileStringW(L"voz", L"mic", want_mic, ini);
     wr(L"volume", P.volume); wr(L"ruido", P.noise); wr(L"eco", P.echo); wr(L"timbre", P.tone); wr(L"brilho", P.shine);
     wr(L"estilo", (float)P.voice); wr(L"potencia", P.power); wr(L"distancia", (float)P.longe); wr(L"grave", P.bass); wr(L"versao", 3); wr(L"ligado", (float)enabled); wr(L"bandeja", (float)told_tray);
+    { WCHAR z[120]; swprintf(z, 120, L"%ls rede=%d ms=%.1f pico=%.1f lento=%d erro=%d plugins=%.2f", VERSAO, dsp ? dsp_using_nn(dsp) : 0, rede_ms, rede_pico, (int)q_lento, (int)q_erro, fx_ms); WritePrivateProfileStringW(L"voz", L"diag", z, ini); }
     float pr[NBANDS]; if (dsp && dsp_get_profile(dsp, pr)) { WCHAR b[600] = L""; for (int i = 0; i < NBANDS; i++) { WCHAR t[24]; swprintf(t, 24, L"%d,", (int)(10*log10f(pr[i]+1e-9f))); wcscat(b, t); }
         WritePrivateProfileStringW(L"voz", L"perfil", b, ini); }
 }
@@ -296,7 +308,7 @@ static void paint(HDC dc) {
     const WCHAR *st; ARGB sc = DIM;
     if (cap_err) st = L"Não consegui abrir o microfone", sc = WARN; else if (cur < 0) st = L"Nenhum microfone encontrado", sc = WARN;
     else if (!out_on) st = L"Falta o microfone virtual (veja embaixo)", sc = WARN;
-    else if (!enabled) st = L"Desligado: passando o som original"; else st = dsp_using_nn(dsp) ? L"Tratando sua voz" : L"Tratando sua voz (modo leve)", sc = OKC;
+    else if (!enabled) st = L"Desligado: passando o som original"; else st = dsp_using_nn(dsp) ? L"Tratando sua voz" : rede ? L"PC pesado: limpeza simples por uns segundos" : L"A rede de voz não abriu: limpeza simples", sc = dsp_using_nn(dsp) ? OKC : WARN;
     text(st, 18, 41, 330, 20, 12.5f, FALSE, sc, 0);
     area(I_TOGGLE, 368, 20, 54, 30); box(368, 20, 54, 30, 15, enabled ? ACC : 0xFF3D4049); dot(enabled ? 407 : 383, 35, 11, 0xFFFFFFFF);
     /* microfone */
@@ -439,6 +451,7 @@ int WINAPI wWinMain(HINSTANCE hi, HINSTANCE p0, LPWSTR cmd, int sw) {
     SetProcessDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2);
     teste_queda = wcsstr(cmd, L"--teste-queda") != NULL;
     SetPriorityClass(GetCurrentProcess(), ABOVE_NORMAL_PRIORITY_CLASS);
+    { struct { ULONG v, c, s; } t = {1, 1, 0}; BOOL (WINAPI *f)(HANDLE, int, void*, DWORD) = (void*)GetProcAddress(GetModuleHandleW(L"kernel32.dll"), "SetProcessInformation"); if (f) f(GetCurrentProcess(), 4, &t, sizeof t); }   /* minimizado nao pode virar "economia de energia" */
     GSI si = {1, 0, 0, 0}; ULONG_PTR tk; GdiplusStartup(&tk, &si, NULL); famR = font(2); famB = font(3);
     recA = calloc(TSEC*SR, 4); recB = calloc(TSEC*SR, 4); dsp = dsp_create(); if (!recA || !recB || !dsp) return 1;
     rede = carrega_rede(); dsp_set_nn(dsp, rede);
