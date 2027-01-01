@@ -67,7 +67,7 @@ static volatile float lvl_in, lvl_out;
 static float vu_in = -60, vu_out = -60, shown_gain;
 static float blk[FR]; static int nblk;
 static float *recA, *recB; static volatile LONG tstate; /* 0 parado 1 gravando 2 pronto 3 tocando 4 fim */
-static volatile LONG tpos, tfim; static BOOL has_rec, autostart; static int winvol = -1;
+static volatile LONG tpos, tfim; static BOOL has_rec, autostart, som_cabo; static int cap_pad = -1; static int winvol = -1;
 static volatile float fx_ult, fx_ms; static volatile LONG relearn; static BOOL told_tray, in_menu;
 
 /* ------------------------------------------------ audio */
@@ -161,18 +161,19 @@ static void on_note(const ma_device_notification *n) {
 static BOOL is_cable(const WCHAR *n) { return wcsstr(n, L"VB-Audio") || wcsstr(n, L"CABLE"); }
 static ma_bool32 on_dev(ma_context *c, ma_device_type t, const ma_device_info *i, void *u) {
     (void)c; (void)u; Dev *d; WCHAR nm[256]; MultiByteToWideChar(CP_UTF8, 0, i->name, -1, nm, 256);
-    if (t == ma_device_type_capture) { if (ncap >= 32 || is_cable(nm)) return MA_TRUE; d = &caps[ncap++]; }
+    if (t == ma_device_type_capture) { if (ncap >= 32 || is_cable(nm)) return MA_TRUE; if (i->isDefault) cap_pad = ncap; d = &caps[ncap++]; }
     else { if (nplay >= 32) return MA_TRUE; d = &plays[nplay++]; }
     wcscpy(d->name, nm); d->id = i->id; return MA_TRUE;
 }
 static void lower(WCHAR *o, const WCHAR *s) { wcsncpy(o, s, 255); o[255] = 0; CharLowerW(o); }
 static void enumerate(void) {
-    ncap = nplay = 0; cur = cable = -1;
+    ncap = nplay = 0; cur = cable = cap_pad = -1;
     if (!ctx_ok) return;
     ma_context_enumerate_devices(&ctx, on_dev, NULL);
     for (int i = 0; i < nplay; i++) if (wcsstr(plays[i].name, L"CABLE Input")) { cable = i; break; }
     for (int i = 0; i < nplay && cable < 0; i++) if (wcsstr(plays[i].name, L"VB-Audio Virtual Cable")) cable = i;
     for (int i = 0; i < ncap; i++) if (!wcscmp(caps[i].name, want_mic)) cur = i;
+    if (cur < 0 && !want_mic[0]) cur = cap_pad;      /* primeira vez: o microfone padrao do Windows */
     for (int i = 0; i < ncap && cur < 0; i++) { WCHAR l[256]; lower(l, caps[i].name); if (wcsstr(l, L"fifine") || wcsstr(l, L"am8")) cur = i; }
     if (cur < 0 && !want_mic[0] && ncap) cur = 0;
 }
@@ -190,6 +191,13 @@ static void read_winvol(void) {
     if (SUCCEEDED(IAudioEndpointVolume_GetMasterVolumeLevelScalar(v, &f))) winvol = (int)(f*100 + 0.5f);
     if (SUCCEEDED(IAudioEndpointVolume_GetMute(v, &m)) && m) winvol = 0;
     IAudioEndpointVolume_Release(v);
+}
+/* instalar o VB-CABLE costuma trocar a saida do Windows para ele, e a pessoa fica sem som */
+static void le_padrao(void) {
+    IMMDeviceEnumerator *e = NULL; IMMDevice *d = NULL; WCHAR *id = NULL; som_cabo = FALSE; if (cable < 0) return;
+    if (FAILED(CoCreateInstance(&CLSID_MMDeviceEnumerator, NULL, CLSCTX_ALL, &IID_IMMDeviceEnumerator, (void**)&e))) return;
+    if (SUCCEEDED(IMMDeviceEnumerator_GetDefaultAudioEndpoint(e, eRender, eConsole, &d))) { if (SUCCEEDED(IMMDevice_GetId(d, &id))) { som_cabo = !wcscmp(id, (LPCWSTR)plays[cable].id.wasapi); CoTaskMemFree(id); } IMMDevice_Release(d); }
+    IMMDeviceEnumerator_Release(e);
 }
 static void max_winvol(void) {
     IAudioEndpointVolume *v = endpoint(); if (!v) return;
@@ -220,7 +228,7 @@ static void audio_start(void) {
         if (ma_device_init(&ctx, &c, &dcap) == MA_SUCCESS) { if (ma_device_start(&dcap) == MA_SUCCESS) cap_on = TRUE; else ma_device_uninit(&dcap); }
         if (!cap_on) cap_err = TRUE;
     }
-    read_winvol();
+    read_winvol(); le_padrao();
 }
 static void wav(const WCHAR *name, const float *x) {
     WCHAR p[MAX_PATH]; _snwprintf(p, MAX_PATH, L"%ls\\%ls", dir, name); FILE *f = _wfopen(p, L"wb"); if (!f) return;
@@ -253,7 +261,7 @@ static void load_cfg(void) {
     SHGetFolderPathW(NULL, CSIDL_APPDATA, NULL, 0, dir); wcscat(dir, L"\\LinhartyVoz"); CreateDirectoryW(dir, NULL);
     _snwprintf(ini, MAX_PATH, L"%ls\\config.ini", dir);
     /* UTF-16 para aceitar nomes com acento */
-    if (GetFileAttributesW(ini) == INVALID_FILE_ATTRIBUTES) { FILE *f = _wfopen(ini, L"wb"); if (f) { fwrite("\xFF\xFE", 1, 2, f); fclose(f); } }
+    if (GetFileAttributesW(ini) == INVALID_FILE_ATTRIBUTES) { FILE *f = _wfopen(ini, L"wb"); if (f) { fwrite(L"\xFEFF[voz]\r\n", 2, 8, f); fclose(f); } }
     GetPrivateProfileStringW(L"voz", L"mic", L"", want_mic, 256, ini);
     /* a 1.3 refez as regulagens: valores antigos nao servem mais, so o perfil e as escolhas ficam */
     BOOL v3 = rd(L"versao", 1) > 2.5f;
@@ -310,7 +318,7 @@ static void text(const WCHAR *s, float x, float y, float w, float h, float sz, B
     GdipCreateSolidFill(c, &b); GdipDrawString(g, s, -1, f, &r, sf, b);
     GdipDeleteBrush(b); GdipDeleteStringFormat(sf); GdipDeleteFont(f);
 }
-enum { I_NONE, I_TOGGLE, I_MIC, I_VOL, I_V0, I_V1, I_V2, I_S0, I_S1, I_S2, I_S3, I_S4, I_S5, I_S6, I_FAR, I_TEST, I_OPEN, I_RELEARN, I_AUTO, I_CABLE, I_UPD, I_FX, I_OUVA, I_OUVD, I_MENU, I_FAD, I_E0, I_P0 = I_E0 + 8, I_N = I_P0 + 8 };
+enum { I_NONE, I_TOGGLE, I_MIC, I_VOL, I_V0, I_V1, I_V2, I_S0, I_S1, I_S2, I_S3, I_S4, I_S5, I_S6, I_FAR, I_TEST, I_OPEN, I_RELEARN, I_AUTO, I_CABLE, I_UPD, I_FX, I_OUVA, I_OUVD, I_MENU, I_SOM, I_FAD, I_E0, I_P0 = I_E0 + 8, I_N = I_P0 + 8 };
 static struct { float x, y, w, h; } hit[I_N]; static int hot, drag, foc;
 static void area(int i, float x, float y, float w, float h) { hit[i].x = x; hit[i].y = y; hit[i].w = w; hit[i].h = h; }
 static void button(int id, const WCHAR *s, float x, float y, float w, float h, BOOL pri) {
@@ -370,11 +378,14 @@ static void paint(HDC dc) {
     rotulo(L"LINVOICE", 32, 29, 13.5f, 2.6f, TRUE, TXT, 0);
     const WCHAR *st; ARGB sc = 0xFF77777F; BOOL aviso = TRUE;
     if (cap_err) st = L"Não consegui abrir o microfone", sc = WARN; else if (cur < 0) st = L"Nenhum microfone encontrado", sc = WARN;
-    else if (!out_on) st = L"Falta o microfone virtual (veja embaixo)", sc = WARN; else if (!enabled) st = L"Desligado: passando o som original";
+    else if (!out_on) st = L"Falta um passo: o microfone virtual", sc = WARN; else if (som_cabo) st = L"O som do Windows foi para o CABLE: arrumar", sc = WARN, area(I_SOM, 24, 49, 340, 28); else if (!enabled) st = L"Desligado: passando o som original";
     else if (!dsp_using_nn(dsp)) st = rede ? L"PC pesado: limpeza simples por uns segundos" : L"A rede de voz não abriu: limpeza simples", sc = WARN;
     else if (winvol >= 0 && winvol < 95) { swprintf(b, 200, L"Windows em %d%% do volume: pôr em 100%%", winvol); st = b; sc = WARN; area(I_VOL, 24, 49, 320, 28); }
     else st = L"Tratando sua voz", sc = OKC, aviso = FALSE;
     { int k = drag ? drag : hot ? hot : foc; WCHAR d[120]; led(38, 62, sc); if (!aviso && k >= I_S0 && k <= I_S6) { swprintf(d, 120, L"%ls: %ls", SN[k-I_S0], DICA[k-I_S0]); text(d, 48, 52, 340, 20, 12.5f, FALSE, TXT, 0); } else text(st, 48, 52, 340, 20, 12.5f, FALSE, sc == WARN ? WARN : DIM, 0); }
+    if (!out_on && cable < 0) { static const WCHAR *q[3] = {L"Baixe o VB-CABLE, que é grátis, e extraia o .zip", L"Abra o VBCABLE_Setup_x64 como administrador", L"Reinicie o PC. O LinVoice acha ele sozinho"};
+        for (int i = 0; i < 3; i++) { float y = 94 + i*24.0f; WCHAR nn[2] = {(WCHAR)('1' + i), 0}; dot(42, y, 9, 0xFF2B2B2F); text(nn, 32, y-10, 20, 20, 11, TRUE, TXT, 1); text(q[i], 60, y-11, 330, 22, 12.5f, FALSE, 0xFFCFCFD4, 0); }
+        button(I_CABLE, L"Baixar", 400, 103, 84, 30, TRUE); }
     area(I_MENU, 394, 23, 36, 32); if (hot == I_MENU) box(396, 25, 32, 28, 8, 0xFF26262A); for (int i = 0; i < 3; i++) dot(405 + i*7.0f, 39, 1.7f, hot == I_MENU ? TXT : DIM);
     area(I_TOGGLE, 434, 21, 54, 36); chavinha(438, 26, enabled, 1);
     box(30, 168, 454, 1, 0.5f, 0xFF1F1F23); area(I_MIC, 20, 171, 380, 36); text(cur >= 0 ? caps[cur].name : L"Escolher microfone", 32, 178, 330, 22, 12.5f, FALSE, hot == I_MIC ? TXT : 0xFFCFCFD4, 0);
@@ -406,7 +417,7 @@ static void paint(HDC dc) {
     else { BOOL d = tpos >= T_DEP; button(I_TEST, t, 514, 538, 76, 34, TRUE); button(I_OUVA, L"Antes", 594, 538, 74, 34, FALSE); button(I_OUVD, L"Depois", 672, 538, 74, 34, FALSE); if (toca) contorno(d ? 673 : 595, 539, 72, 32, 9, 1.6f, ACC); }
     /* rodape */
     led(24, 594, out_on ? OKC : WARN);
-    if (out_on) text(L"No Discord e no jogo, escolha o microfone CABLE Output", 34, 583, 400, 22, 12, FALSE, DIM, 0); else { text(L"Falta instalar o VB-CABLE", 34, 583, 170, 22, 12, FALSE, WARN, 0); button(I_CABLE, L"Abrir site", 204, 581, 80, 26, FALSE); }
+    if (out_on) text(L"No Discord e no jogo, escolha o microfone CABLE Output", 34, 583, 400, 22, 12, FALSE, DIM, 0); else { text(cable < 0 ? L"Falta instalar o VB-CABLE" : L"O VB-CABLE está instalado", 34, 583, 170, 22, 12, FALSE, WARN, 0); if (cable >= 0) text(L"(não abriu: reinicie o PC)", 196, 583, 220, 22, 12, FALSE, DIM, 0); }
     { LONG u = upd; WCHAR z[80]; ARGB c = DIM; area(I_UPD, 590, 578, 158, 32);
       if (u == U_NOVA || u == U_BAIXA) { if (u == U_NOVA) swprintf(z, 80, L"Atualizar para %ls", upd_v); else swprintf(z, 80, upd_pct < 100 ? L"Baixando… %d%%" : L"Instalando…", (int)upd_pct); button(I_UPD, z, 590, 579, 156, 29, TRUE); }
       else { if (u == U_PROCURA) wcscpy(z, L"Procurando…"); else if (u == U_IGUAL && upd_manual) wcscpy(z, L"Está atualizado"); else if (u == U_SEMREDE && upd_manual) wcscpy(z, L"Nada encontrado"); else if (u == U_ERRO) wcscpy(z, L"Falhou, tentar de novo"), c = WARN; else swprintf(z, 80, L"%ls · atualizar", VERSAO);
@@ -421,7 +432,7 @@ static void canal(float x, float db, float *pico, ARGB c) {
 }
 static void onda(HDC dc) {
     WCHAR b[16]; static float p1, p2; GdipCreateFromHDC(dc, &g); GdipSetSmoothingMode(g, 4); GdipSetTextRenderingHint(g, 4);
-    for (int i = 0; i < 2; i++) { float v = ((i ? vu_out : vu_in) + 60)/57, y = 104 + i*29.0f, pk = i ? p2 : p1; v = v < 0 ? 0 : v > 1 ? 1 : v;
+    if (out_on || cable >= 0) for (int i = 0; i < 2; i++) { float v = ((i ? vu_out : vu_in) + 60)/57, y = 104 + i*29.0f, pk = i ? p2 : p1; v = v < 0 ? 0 : v > 1 ? 1 : v;
         text(i ? L"Saiu" : L"Entrou", 32, y-10, 60, 20, 12.5f, FALSE, i ? TXT : DIM, 0); box(92, y-4, 392, 8, 4, 0xFF1E1E21);
         if (v > 0.02f) box(92, y-4, 392*v, 8, 4, i && enabled ? 0xFFEDEDF0 : 0xFF77777F); if (pk > v + 0.01f) box(91 + 392*pk, y-4, 2, 8, 1, 0xFF9C9CA4); }
     canal(568, vu_in, &p1, 0xFF8A8A92); canal(682, vu_out, &p2, enabled ? 0xFFFFFFFF : 0xFF8A8A92);
@@ -432,9 +443,9 @@ static void onda(HDC dc) {
 }
 /* retrato do que aparece na parte parada */
 static BOOL mudou(void) {
-    struct { DspParams p; float s; LONG v[28]; } a; static struct { char c[sizeof a]; } u; memset(&a, 0, sizeof a); memcpy(&a.p, (void*)&P, sizeof P); a.s = S; int k = 0, n = 0; for (int i = 0; i < nslot; i++) n += slots[i].on;
+    struct { DspParams p; float s; LONG v[30]; } a; static struct { char c[sizeof a]; } u; memset(&a, 0, sizeof a); memcpy(&a.p, (void*)&P, sizeof P); a.s = S; int k = 0, n = 0; for (int i = 0; i < nslot; i++) n += slots[i].on;
     LONG m = 0; for (int i = 0; i < nslot; i++) m = m*4 + slots[i].on + 2*slots[i].falhou;
-    LONG x[] = {m, hot, drag, foc, enabled, out_on, cap_err, cur, winvol, upd, upd_pct, upd_manual, tstate, tstate == 1 ? tpos/SR : tstate == 3 ? tpos >= T_DEP : 0, autostart, has_rec, n, fx_on, fx_lento, dsp_using_nn(dsp), rede != NULL, nslot};
+    LONG x[] = {som_cabo, cable, m, hot, drag, foc, enabled, out_on, cap_err, cur, winvol, upd, upd_pct, upd_manual, tstate, tstate == 1 ? tpos/SR : tstate == 3 ? tpos >= T_DEP : 0, autostart, has_rec, n, fx_on, fx_lento, dsp_using_nn(dsp), rede != NULL, nslot};
     for (; k < (int)(sizeof x/sizeof *x); k++) a.v[k] = x[k];
     if (!memcmp(&a, &u, sizeof a)) return FALSE; memcpy(&u, &a, sizeof a); return TRUE;
 }
@@ -453,19 +464,19 @@ static void mic_menu(void) {
     if (r >= 100) { if (r-100 != cur) { relearn = 1; WritePrivateProfileStringW(L"voz", L"perfil", NULL, ini); } wcscpy(want_mic, caps[r-100].name); audio_start(); save_cfg(); }
 }
 static void opcoes(void) {
-    HMENU m = CreatePopupMenu(); AppendMenuW(m, MF_STRING, 1, L"Voltar tudo ao padrão"); AppendMenuW(m, MF_STRING, 2, L"Reaprender minha voz"); AppendMenuW(m, MF_STRING, 3, L"Abrir pasta das gravações"); AppendMenuW(m, MF_SEPARATOR, 0, 0); AppendMenuW(m, MF_STRING | (autostart ? MF_CHECKED : 0), 4, L"Abrir junto com o Windows");
+    HMENU m = CreatePopupMenu(); AppendMenuW(m, MF_STRING, 1, L"Voltar tudo ao padrão"); AppendMenuW(m, MF_STRING, 2, L"Reaprender minha voz"); AppendMenuW(m, MF_STRING, 3, L"Abrir pasta das gravações"); AppendMenuW(m, MF_SEPARATOR, 0, 0); AppendMenuW(m, MF_STRING | (autostart ? MF_CHECKED : 0), 4, L"Abrir junto com o Windows"); AppendMenuW(m, MF_SEPARATOR, 0, 0); AppendMenuW(m, MF_STRING, 5, L"Sobre e licenças");
     POINT p = {(LONG)(430*S), (LONG)(58*S)}; ClientToScreen(hw, &p); in_menu = TRUE; int r = TrackPopupMenu(m, TPM_RETURNCMD|TPM_RIGHTALIGN, p.x, p.y, 0, hw, NULL); in_menu = FALSE; DestroyMenu(m);
-    if (r == 1) { for (int k = 0; k < 7; k++) sset(k, DEF[k]); P.longe = 1; save_cfg(); } else if (r == 2) { relearn = 1; WritePrivateProfileStringW(L"voz", L"perfil", NULL, ini); } else if (r == 3) ShellExecuteW(hw, L"open", dir, 0, 0, SW_SHOW); else if (r == 4) set_auto(!autostart);
+    if (r == 1) { for (int k = 0; k < 7; k++) sset(k, DEF[k]); P.longe = 1; save_cfg(); } else if (r == 2) { relearn = 1; WritePrivateProfileStringW(L"voz", L"perfil", NULL, ini); } else if (r == 3) ShellExecuteW(hw, L"open", dir, 0, 0, SW_SHOW); else if (r == 4) set_auto(!autostart); else if (r == 5) ShellExecuteW(hw, L"open", L"https://github.com/linharty/linharty-voz", 0, 0, SW_SHOW);
 }
 static int at(LPARAM l) { float x = GET_X_LPARAM(l)/S, y = GET_Y_LPARAM(l)/S; for (int i = 1; i < I_N; i++) if (hit[i].w > 0 && x >= hit[i].x && x < hit[i].x+hit[i].w && y >= hit[i].y && y < hit[i].y+hit[i].h) return i; return 0; }
-static void show(void) { ShowWindow(hw, SW_SHOW); ShowWindow(hw, SW_RESTORE); SetForegroundWindow(hw); read_winvol(); }
+static void show(void) { ShowWindow(hw, SW_SHOW); ShowWindow(hw, SW_RESTORE); SetForegroundWindow(hw); read_winvol(); le_padrao(); }
 static void click(int i) {
     if (i == I_TOGGLE) enabled = !enabled; else if (i == I_MIC) { mic_menu(); return; } else if (i == I_VOL) max_winvol(); else if (i == I_FAR) P.longe = !P.longe; else if (i == I_FX) { fx_show(); return; } else if (i == I_UPD) { if (upd == U_NOVA) atualiza(); else procura(TRUE); return; }
     else if (i >= I_V0 && i <= I_V2) P.voice = i - I_V0;
     else if (i == I_TEST) { if (tstate == 0 && cap_on) { tpos = 0; tstate = 1; } else if (tstate == 3) tstate = 4; }
-    else if (i == I_MENU) { opcoes(); return; }
-    else if (i >= I_P0 && i < I_N) { if (i - I_P0 < nslot) fx_painel(i - I_P0); else fx_show(); return; } else if (i >= I_E0 && i < I_P0) { if (i - I_E0 < nslot) { if (!fx_on) fx_on = 1, slots[i-I_E0].on = 0; fx_lento = 0; fx_liga(i - I_E0, !slots[i-I_E0].on); fx_save(); } return; }
-    else if (i == I_OUVA || i == I_OUVD) { if (tstate == 0) { if (i == I_OUVA) test_play(0, TSEC*SR); else test_play(T_DEP, T_FIM); } return; }
+    else if (i == I_MENU) { opcoes(); return; } else if (i == I_SOM) { ShellExecuteW(hw, L"open", L"ms-settings:sound", 0, 0, SW_SHOW); return; }
+    else if (i >= I_P0 && i < I_N) { if (i - I_P0 < nslot && interno(slots + i - I_P0)) { click(i - I_P0 + I_E0); return; } if (i - I_P0 < nslot) fx_painel(i - I_P0); else fx_show(); return; } else if (i >= I_E0 && i < I_P0) { if (i - I_E0 < nslot) { if (!fx_on) fx_on = 1, slots[i-I_E0].on = 0; fx_lento = 0; fx_liga(i - I_E0, !slots[i-I_E0].on); fx_save(); } return; }
+    else if (i == I_OUVA || i == I_OUVD) { if (tstate == 0) { if (i == I_OUVA) test_play(0, TSEC*SR); else test_play(T_DEP, T_FIM); } else if (tstate == 3) { tfim = T_FIM; tpos = i == I_OUVA ? 0 : T_DEP; tfim = i == I_OUVA ? TSEC*SR : T_FIM; } return; }
     else if (i == I_OPEN) ShellExecuteW(hw, L"open", dir, 0, 0, SW_SHOW); else if (i == I_RELEARN) { relearn = 1; WritePrivateProfileStringW(L"voz", L"perfil", NULL, ini); return; }
     else if (i == I_AUTO) set_auto(!autostart); else if (i == I_CABLE) ShellExecuteW(hw, L"open", L"https://vb-audio.com/Cable/", 0, 0, SW_SHOW);
     save_cfg();
@@ -487,6 +498,7 @@ static LRESULT CALLBACK proc(HWND h, UINT m, WPARAM w, LPARAM l) {
         if (tstate == 4 && test_on) { ma_device_uninit(&dtest); test_on = FALSE; tstate = 0; }
         if (n % 50 == 0) { BOOL stuck = cap_on && last == ticks; last = ticks; if (!out_on && cap_on && !in_menu) { enumerate(); if (cable >= 0) restart_req = 1; }
             if (!in_menu && (restart_req || stuck || !cap_on)) { if (tstate == 1) tstate = 0; if (tstate == 0) audio_start(); } }
+        if (n % 125 == 0 && IsWindowVisible(h) && !IsIconic(h)) le_padrao();
         if (n % 15000 == 0) { save_cfg(); fx_save(); }   /* o que voce muda ja e salvo na hora */
         fx_tick();
         if (teste_queda && GetTickCount64() - nasceu > 32000) RaiseException(0xE0000001, 0, 0, NULL);
@@ -514,7 +526,7 @@ static LRESULT CALLBACK proc(HWND h, UINT m, WPARAM w, LPARAM l) {
         InvalidateRect(h, 0, 0); return 0; }
     case WM_MOUSEWHEEL: { POINT p = {GET_X_LPARAM(l), GET_Y_LPARAM(l)}; ScreenToClient(h, &p); int i = at(MAKELPARAM(p.x, p.y)); if (i == I_FAD) i = I_S0; if (i >= I_S0 && i <= I_S6) { sset(i-I_S0, sget(i-I_S0) + (GET_WHEEL_DELTA_WPARAM(w) > 0 ? .05f : -.05f)); save_cfg(); } return 0; }
     case WM_DPICHANGED: { S = HIWORD(w)/96.0f; RECT *r = (RECT*)l; SetWindowPos(h, 0, r->left, r->top, r->right-r->left, r->bottom-r->top, SWP_NOZORDER); return 0; }
-    case WM_SHOWME: show(); return 0;
+    case WM_SHOWME: if (saindo) return 0; show(); return 77;
     case WM_APP+3: DestroyWindow(h); return 0;
     case WM_TRAY:
         if (LOWORD(l) == WM_LBUTTONUP) show();
@@ -547,8 +559,12 @@ int WINAPI wWinMain(HINSTANCE hi, HINSTANCE p0, LPWSTR cmd, int sw) {
     if (wcsstr(cmd, L"--voltou")) Sleep(1500);
     if (!instala(cmd)) return 0;
     nasceu = GetTickCount64(); SetUnhandledExceptionFilter(caiu);
-    CreateMutexW(NULL, FALSE, L"LinhartyVoz.Unico");
-    if (GetLastError() == ERROR_ALREADY_EXISTS) { HWND o = FindWindowW(L"LinhartyVoz", NULL); if (o) { AllowSetForegroundWindow(ASFW_ANY); PostMessageW(o, WM_SHOWME, 0, 0); } return 0; }
+    /* ja aberto: mostra a janela dele. Se ele esta acabando de fechar, espera e abre de verdade */
+    for (int t = 0; ; t++) { HANDLE mx = CreateMutexW(NULL, FALSE, L"LinhartyVoz.Unico"); if (GetLastError() != ERROR_ALREADY_EXISTS) break;
+        if (mx) CloseHandle(mx);
+        HWND o = FindWindowW(L"LinhartyVoz", NULL); if (o) { AllowSetForegroundWindow(ASFW_ANY); DWORD_PTR ok = 0; if (SendMessageTimeoutW(o, WM_SHOWME, 0, 0, SMTO_ABORTIFHUNG, 3000, &ok) && ok == 77) return 0; }
+        if (t > 40) return 0;
+        Sleep(250); }
     SetProcessDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2);
     teste_queda = wcsstr(cmd, L"--teste-queda") != NULL;
     SetPriorityClass(GetCurrentProcess(), ABOVE_NORMAL_PRIORITY_CLASS);

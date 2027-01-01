@@ -1,0 +1,3 @@
+#define REDE_MEM 155840
+#define REDE_PESOS 2582080
+#define REDE_ESTADO 56436

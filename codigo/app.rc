@@ -3,16 +3,15 @@
 1 24 "app.manifest"
 2 RCDATA "Poppins-Regular.ttf"
 3 RCDATA "Poppins-SemiBold.ttf"
-4 RCDATA "onnxruntime.dll"
-5 RCDATA "dpdfnet2_48khz_hr.onnx"
+4 RCDATA "rede.bin"
 1 VERSIONINFO
-FILEVERSION 1,5,0,0
-PRODUCTVERSION 1,5,0,0
+FILEVERSION 1,6,0,0
+PRODUCTVERSION 1,6,0,0
 BEGIN
  BLOCK "StringFileInfo" BEGIN BLOCK "041604B0" BEGIN
   VALUE "FileDescription","LinVoice"
   VALUE "ProductName","LinVoice"
-  VALUE "FileVersion","1.5.0"
+  VALUE "FileVersion","1.6.0"
  END END
  BLOCK "VarFileInfo" BEGIN VALUE "Translation",0x416,1200 END
 END

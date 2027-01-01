@@ -1,7 +1,7 @@
 /* LinVoice - instalacao, atalhos e atualizacao (incluido por main.c) */
 #include <winhttp.h>
 #include <bcrypt.h>
-#define VERSAO L"1.5.0"
+#define VERSAO L"1.6.0"
 #ifndef BASE_HOST
 #define BASE_HOST L"raw.githubusercontent.com"
 #define BASE_PATH L"/linharty/linharty-voz/main/"
@@ -100,11 +100,18 @@ static BOOL mesmo_arquivo(const WCHAR *a, const WCHAR *b) {
     if (k != INVALID_HANDLE_VALUE) CloseHandle(k);
     return ok;
 }
+static BOOL igual(const WCHAR *a, const WCHAR *b) {
+    BOOL r = FALSE; FILE *x = _wfopen(a, L"rb"), *y = _wfopen(b, L"rb"); static char p[65536], q[65536];
+    if (x && y) for (;;) { size_t n = fread(p, 1, sizeof p, x), m = fread(q, 1, sizeof q, y); if (n != m || memcmp(p, q, n)) break; if (!n) { r = TRUE; break; } }
+    if (x) fclose(x);
+    if (y) fclose(y);
+    return r;
+}
 static BOOL instala(const WCHAR *args) {   /* TRUE = ja esta instalado, siga */
     WCHAR me[MAX_PATH], d[MAX_PATH], exe[MAX_PATH], c[MAX_PATH + 64]; GetModuleFileNameW(NULL, me, MAX_PATH); casa(d); _snwprintf(exe, MAX_PATH, L"%ls\\LinhartyVoz.exe", d);
     if (!_wcsicmp(me, exe) || mesmo_arquivo(me, exe)) { WCHAR n[MAX_PATH]; novo_path(n); DeleteFileW(n); return TRUE; }
-    BOOL nova = GetFileAttributesW(exe) == INVALID_FILE_ATTRIBUTES, ok = FALSE; fecha_antigo(); CreateDirectoryW(d, NULL);
-    for (int i = 0; i < 40 && !(ok = CopyFileW(me, exe, FALSE)); i++) Sleep(250);
+    BOOL nova = GetFileAttributesW(exe) == INVALID_FILE_ATTRIBUTES, ok = !nova && igual(me, exe);   /* clicou duas vezes no arquivo baixado: so abre */
+    if (!ok) { fecha_antigo(); CreateDirectoryW(d, NULL); for (int i = 0; i < 40 && !(ok = CopyFileW(me, exe, FALSE)) && !(ok = igual(me, exe)); i++) { Sleep(250); fecha_antigo(); } }
     if (!ok) { MessageBoxW(0, L"Não consegui atualizar o LinVoice. Feche o programa na bandeja e tente de novo.", L"LinVoice", MB_ICONWARNING); return FALSE; }
     BOOL tinha = atalho_antigo(CSIDL_DESKTOPDIRECTORY); atalho_antigo(CSIDL_PROGRAMS); atalho(CSIDL_PROGRAMS, exe, TRUE); if (nova || tinha) atalho(CSIDL_DESKTOPDIRECTORY, exe, TRUE);
     HKEY k; if (!RegCreateKeyExW(HKEY_CURRENT_USER, UNKEY, 0, 0, 0, KEY_WRITE, 0, &k, 0)) {
@@ -119,19 +126,16 @@ static BOOL instala(const WCHAR *args) {   /* TRUE = ja esta instalado, siga */
     return FALSE;
 }
 static void remove_tudo(void) {
-    if (MessageBoxW(0, L"Remover o LinVoice deste computador?", L"LinVoice", MB_YESNO | MB_ICONQUESTION) != IDYES) return;
+    if (MessageBoxW(0, L"Remover o LinVoice deste computador?\n\nIsso apaga também as regulagens, as gravações de teste e os plugins que estão na pasta dele. O VB-CABLE continua instalado.", L"LinVoice", MB_YESNO | MB_ICONQUESTION) != IDYES) return;
     fecha_antigo(); atalho(CSIDL_PROGRAMS, 0, FALSE); atalho(CSIDL_DESKTOPDIRECTORY, 0, FALSE); RegDeleteKeyW(HKEY_CURRENT_USER, UNKEY);
     HKEY k; if (!RegOpenKeyExW(HKEY_CURRENT_USER, L"Software\\Microsoft\\Windows\\CurrentVersion\\Run", 0, KEY_WRITE, &k)) { RegDeleteValueW(k, L"LinhartyVoz"); RegCloseKey(k); }
-    WCHAR d[MAX_PATH], c[MAX_PATH*3]; casa(d);
-    _snwprintf(c, MAX_PATH*3, L"cmd.exe /c ping -n 3 127.0.0.1 >nul & del /q \"%ls\\LinhartyVoz.exe\" \"%ls\\onnxruntime-1.17.3.dll\" & rd \"%ls\"", d, d, d);
-    STARTUPINFOW si = {sizeof si}; PROCESS_INFORMATION pi; if (CreateProcessW(NULL, c, 0, 0, FALSE, CREATE_NO_WINDOW, 0, 0, &si, &pi)) { CloseHandle(pi.hThread); CloseHandle(pi.hProcess); }
-    MessageBoxW(0, L"LinVoice removido.", L"LinVoice", MB_OK);
+    MessageBoxW(0, L"LinVoice removido.", L"LinVoice", MB_OK);   /* antes de apagar: aberto, o .exe ficaria preso */
+    WCHAR tmp[MAX_PATH]; GetTempPathW(MAX_PATH, tmp); WCHAR d[MAX_PATH], cf[MAX_PATH], c[MAX_PATH*3]; casa(d); SHGetFolderPathW(NULL, CSIDL_APPDATA, NULL, 0, cf); wcscat(cf, L"\\LinhartyVoz");
+    _snwprintf(c, MAX_PATH*3, L"cmd.exe /c ping -n 3 127.0.0.1 >nul & rd /s /q \"%ls\" \"%ls\"", d, cf);
+    STARTUPINFOW si = {sizeof si}; PROCESS_INFORMATION pi; if (CreateProcessW(NULL, c, 0, 0, FALSE, CREATE_NO_WINDOW, 0, tmp, &si, &pi)) { CloseHandle(pi.hThread); CloseHandle(pi.hProcess); }
 }
 static const void *recurso(int id, DWORD *n) { HRSRC r = FindResourceW(0, MAKEINTRESOURCEW(id), (LPCWSTR)RT_RCDATA); if (!r) return NULL; *n = SizeofResource(0, r); return LockResource(LoadResource(0, r)); }
-/* a biblioteca da rede precisa ser um arquivo; o modelo fica so na memoria */
 static Nn *carrega_rede(void) {
-    DWORD n = 0, m = 0; const void *dll = recurso(4, &n), *mod = recurso(5, &m); WCHAR p[MAX_PATH]; if (!dll || !mod) return NULL;
-    casa(p); CreateDirectoryW(p, NULL); wcscat(p, L"\\onnxruntime-1.17.3.dll");
-    WIN32_FILE_ATTRIBUTE_DATA a; if (!GetFileAttributesExW(p, GetFileExInfoStandard, &a) || a.nFileSizeLow != n) { FILE *f = _wfopen(p, L"wb"); if (!f) return NULL; size_t w = fwrite(dll, 1, n, f); fclose(f); if (w != n) return NULL; }
-    return nn_create(p, mod, m);
+    DWORD m = 0; const void *w = recurso(4, &m); WCHAR p[MAX_PATH]; casa(p); wcscat(p, L"\\onnxruntime-1.17.3.dll"); DeleteFileW(p);   /* usada ate a 1.5 */
+    return w ? nn_create(w, m) : NULL;
 }

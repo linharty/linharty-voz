@@ -1,6 +1,6 @@
-Linharty Voz usa:
+LinVoice usa:
 - DPDFNet, da Ceva (Apache 2.0) - https://github.com/ceva-ip/DPDFNet
-- ONNX Runtime, da Microsoft (MIT)
+  Modificado: a rede foi convertida para codigo C proprio (codigo/gera), com os mesmos pesos.
 - RNNoise (BSD)
 - miniaudio (dominio publico / MIT-0)
 - fonte Poppins (SIL OFL)
