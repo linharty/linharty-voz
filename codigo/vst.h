@@ -1,4 +1,4 @@
-/* Linharty Voz - hospedeiro minimo de plugins VST2 (interface escrita do zero) */
+/* LinVoice - hospedeiro minimo de plugins VST2 (interface escrita do zero) */
 #ifndef VST_H
 #define VST_H
 #include <stdint.h>

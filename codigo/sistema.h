@@ -1,7 +1,7 @@
-/* Linharty Voz - instalacao, atalhos e atualizacao (incluido por main.c) */
+/* LinVoice - instalacao, atalhos e atualizacao (incluido por main.c) */
 #include <winhttp.h>
 #include <bcrypt.h>
-#define VERSAO L"1.4.2"
+#define VERSAO L"1.5.0"
 #ifndef BASE_HOST
 #define BASE_HOST L"raw.githubusercontent.com"
 #define BASE_PATH L"/linharty/linharty-voz/main/"
@@ -73,9 +73,10 @@ static void atualiza(void) { if (upd != U_NOVA) return; upd_pct = 0; upd = U_BAI
 
 /* ---- instalacao: o programa mora em %LOCALAPPDATA%\LinhartyVoz */
 static void casa(WCHAR *d) { SHGetFolderPathW(NULL, CSIDL_LOCAL_APPDATA, NULL, 0, d); wcscat(d, L"\\LinhartyVoz"); }
+static BOOL atalho_antigo(int csidl) { WCHAR l[MAX_PATH]; if (FAILED(SHGetFolderPathW(NULL, csidl, NULL, 0, l))) return FALSE; wcscat(l, L"\\Linharty Voz.lnk"); return DeleteFileW(l); }   /* nome usado ate a 1.4 */
 static void atalho(int csidl, const WCHAR *exe, BOOL cria) {
     WCHAR l[MAX_PATH]; if (FAILED(SHGetFolderPathW(NULL, csidl, NULL, 0, l))) return;
-    wcscat(l, L"\\Linharty Voz.lnk"); if (!cria) { DeleteFileW(l); return; }
+    wcscat(l, L"\\LinVoice.lnk"); if (!cria) { DeleteFileW(l); return; }
     IShellLinkW *s = NULL; IPersistFile *f = NULL;
     if (FAILED(CoCreateInstance(&CLSID_ShellLink, NULL, CLSCTX_INPROC_SERVER, &IID_IShellLinkW, (void**)&s))) return;
     IShellLinkW_SetPath(s, exe); IShellLinkW_SetDescription(s, L"Melhora a voz do microfone");
@@ -104,12 +105,12 @@ static BOOL instala(const WCHAR *args) {   /* TRUE = ja esta instalado, siga */
     if (!_wcsicmp(me, exe) || mesmo_arquivo(me, exe)) { WCHAR n[MAX_PATH]; novo_path(n); DeleteFileW(n); return TRUE; }
     BOOL nova = GetFileAttributesW(exe) == INVALID_FILE_ATTRIBUTES, ok = FALSE; fecha_antigo(); CreateDirectoryW(d, NULL);
     for (int i = 0; i < 40 && !(ok = CopyFileW(me, exe, FALSE)); i++) Sleep(250);
-    if (!ok) { MessageBoxW(0, L"Não consegui atualizar o Linharty Voz. Feche o programa na bandeja e tente de novo.", L"Linharty Voz", MB_ICONWARNING); return FALSE; }
-    atalho(CSIDL_PROGRAMS, exe, TRUE); if (nova) atalho(CSIDL_DESKTOPDIRECTORY, exe, TRUE);
+    if (!ok) { MessageBoxW(0, L"Não consegui atualizar o LinVoice. Feche o programa na bandeja e tente de novo.", L"LinVoice", MB_ICONWARNING); return FALSE; }
+    BOOL tinha = atalho_antigo(CSIDL_DESKTOPDIRECTORY); atalho_antigo(CSIDL_PROGRAMS); atalho(CSIDL_PROGRAMS, exe, TRUE); if (nova || tinha) atalho(CSIDL_DESKTOPDIRECTORY, exe, TRUE);
     HKEY k; if (!RegCreateKeyExW(HKEY_CURRENT_USER, UNKEY, 0, 0, 0, KEY_WRITE, 0, &k, 0)) {
         _snwprintf(c, MAX_PATH + 64, L"\"%ls\" --remover", exe);
 #define RS(n, v) RegSetValueExW(k, n, 0, REG_SZ, (const BYTE*)(v), (DWORD)(wcslen(v) + 1) * 2)
-        RS(L"DisplayName", L"Linharty Voz"); RS(L"DisplayVersion", VERSAO); RS(L"Publisher", L"Linharty"); RS(L"DisplayIcon", exe); RS(L"UninstallString", c);
+        RS(L"DisplayName", L"LinVoice"); RS(L"DisplayVersion", VERSAO); RS(L"Publisher", L"Linharty"); RS(L"DisplayIcon", exe); RS(L"UninstallString", c);
         DWORD one = 1; RegSetValueExW(k, L"NoModify", 0, REG_DWORD, (BYTE*)&one, 4); RegSetValueExW(k, L"NoRepair", 0, REG_DWORD, (BYTE*)&one, 4); RegCloseKey(k); }
     if (!RegOpenKeyExW(HKEY_CURRENT_USER, L"Software\\Microsoft\\Windows\\CurrentVersion\\Run", 0, KEY_READ | KEY_WRITE, &k)) {
         if (!RegQueryValueExW(k, L"LinhartyVoz", 0, 0, 0, 0)) { _snwprintf(c, MAX_PATH + 64, L"\"%ls\" --bandeja", exe); RS(L"LinhartyVoz", c); } RegCloseKey(k); }
@@ -118,13 +119,13 @@ static BOOL instala(const WCHAR *args) {   /* TRUE = ja esta instalado, siga */
     return FALSE;
 }
 static void remove_tudo(void) {
-    if (MessageBoxW(0, L"Remover o Linharty Voz deste computador?", L"Linharty Voz", MB_YESNO | MB_ICONQUESTION) != IDYES) return;
+    if (MessageBoxW(0, L"Remover o LinVoice deste computador?", L"LinVoice", MB_YESNO | MB_ICONQUESTION) != IDYES) return;
     fecha_antigo(); atalho(CSIDL_PROGRAMS, 0, FALSE); atalho(CSIDL_DESKTOPDIRECTORY, 0, FALSE); RegDeleteKeyW(HKEY_CURRENT_USER, UNKEY);
     HKEY k; if (!RegOpenKeyExW(HKEY_CURRENT_USER, L"Software\\Microsoft\\Windows\\CurrentVersion\\Run", 0, KEY_WRITE, &k)) { RegDeleteValueW(k, L"LinhartyVoz"); RegCloseKey(k); }
     WCHAR d[MAX_PATH], c[MAX_PATH*3]; casa(d);
     _snwprintf(c, MAX_PATH*3, L"cmd.exe /c ping -n 3 127.0.0.1 >nul & del /q \"%ls\\LinhartyVoz.exe\" \"%ls\\onnxruntime-1.17.3.dll\" & rd \"%ls\"", d, d, d);
     STARTUPINFOW si = {sizeof si}; PROCESS_INFORMATION pi; if (CreateProcessW(NULL, c, 0, 0, FALSE, CREATE_NO_WINDOW, 0, 0, &si, &pi)) { CloseHandle(pi.hThread); CloseHandle(pi.hProcess); }
-    MessageBoxW(0, L"Linharty Voz removido.", L"Linharty Voz", MB_OK);
+    MessageBoxW(0, L"LinVoice removido.", L"LinVoice", MB_OK);
 }
 static const void *recurso(int id, DWORD *n) { HRSRC r = FindResourceW(0, MAKEINTRESOURCEW(id), (LPCWSTR)RT_RCDATA); if (!r) return NULL; *n = SizeofResource(0, r); return LockResource(LoadResource(0, r)); }
 /* a biblioteca da rede precisa ser um arquivo; o modelo fica so na memoria */

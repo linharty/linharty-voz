@@ -10,7 +10,7 @@ static intptr_t host(Fx *f, int32_t op, int32_t i, intptr_t v, void *p, float o)
     case 15: if (f && fx_size) fx_size(f, i, (int)v); return 1;
     case 23: return 2;                         /* processo em tempo real */
     case 32: if (p) strcpy(p, "Linharty"); return 1;
-    case 33: if (p) strcpy(p, "Linharty Voz"); return 1;
+    case 33: if (p) strcpy(p, "LinVoice"); return 1;
     case 34: return 1400;
     }
     return 0;

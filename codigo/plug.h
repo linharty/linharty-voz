@@ -1,4 +1,4 @@
-/* Linharty Voz - plugins VST2 dentro do programa (incluido por main.c) */
+/* LinVoice - plugins VST2 dentro do programa (incluido por main.c) */
 #define FXMAX 8
 #define FX_W 470
 #define FX_H 560
@@ -92,8 +92,8 @@ static void fx_painel(int i) {
     Slot *s = slots + i; if (!fx_abre(i)) { swprintf(fx_msg, 200, L"Não consegui abrir %ls", s->dll); return; }
     if (s->ed) { SetForegroundWindow(s->ed); return; }
     if (!(s->f->flags & 1)) { swprintf(fx_msg, 200, L"%ls não tem painel", s->nome); return; }
-    WCHAR t[128]; swprintf(t, 128, L"%ls", s->nome); RECT r; GetWindowRect(fxw, &r);
-    s->ed = CreateWindowExW(0, L"LinhartyEd", t, WS_CAPTION|WS_SYSMENU|WS_CLIPCHILDREN, r.left + 40, r.top + 60, 400, 300, fxw, 0, fx_hi, 0); if (!s->ed) return;
+    WCHAR t[128]; swprintf(t, 128, L"%ls", s->nome); RECT r; HWND dono = fxw && IsWindowVisible(fxw) ? fxw : hw; GetWindowRect(dono, &r);
+    s->ed = CreateWindowExW(0, L"LinhartyEd", t, WS_CAPTION|WS_SYSMENU|WS_CLIPCHILDREN, r.left + 40, r.top + 60, 400, 300, dono, 0, fx_hi, 0); if (!s->ed) return;
     short *q = NULL; s->f->disp(s->f, FX_RECT, 0, 0, &q, 0); s->f->disp(s->f, FX_EDOPEN, 0, 0, s->ed, 0); s->f->disp(s->f, FX_RECT, 0, 0, &q, 0);
     if (q && q[3] > q[1]) ed_size(s->ed, q[3]-q[1], q[2]-q[0]);
     ShowWindow(s->ed, SW_SHOW);
@@ -104,12 +104,12 @@ static void fx_tick(void) { for (int i = 0; i < nslot; i++) if (slots[i].ed) slo
 enum { F_MASTER = 1, F_VIDEO, F_ADD, F_PASTA, F_L0 = 10 }; /* por linha: liga, painel, sobe, tira */
 static struct { float x, y, w, h; int id; } fh[64]; static int fn, fhot; static float FS_ = 1;
 static void farea(int id, float x, float y, float w, float h) { if (fn < 64) { fh[fn].x = x; fh[fn].y = y; fh[fn].w = w; fh[fn].h = h; fh[fn++].id = id; } }
-static void fbtn(int id, const WCHAR *s, float x, float y, float w, float h, BOOL pri) { farea(id, x, y, w, h); box(x, y, w, h, 9, pri ? (fhot == id ? 0xFFFF9163 : ACC) : (fhot == id ? 0xFF3D4049 : 0xFF2D3037)); if (s) text(s, x, y+1, w, h, 12.5f, TRUE, pri ? 0xFF1B1310 : TXT, 1); }
-static void chave(float x, float y, BOOL on) { box(x, y, 42, 24, 12, on ? ACC : 0xFF3D4049); dot(on ? x+30 : x+12, y+12, 9, 0xFFFFFFFF); }
+static void fbtn(int id, const WCHAR *s, float x, float y, float w, float h, BOOL pri) { farea(id, x, y, w, h); box(x, y, w, h, 9, pri ? (fhot == id ? 0xFFFFFFFF : 0xFFEDEDF0) : (fhot == id ? 0xFF34343A : 0xFF26262A)); if (s) text(s, x, y+1, w, h, 12.5f, TRUE, pri ? 0xFF111113 : TXT, 1); }
+static void chave(float x, float y, BOOL on) { box(x, y, 42, 24, 12, on ? ACC : 0xFF34343A); dot(on ? x+30 : x+12, y+12, 9, on ? 0xFF111113 : 0xFFB9B9C0); }
 static void fx_paint(HDC dc) {
     float s0 = S; S = FS_; fn = 0; GdipCreateFromHDC(dc, &g); GdipSetSmoothingMode(g, 4); GdipSetTextRenderingHint(g, 4); box(-4, -4, FX_W+8, FX_H+8, 1, BG);
     text(L"Plugins", 18, 14, 260, 30, 21, TRUE, TXT, 0); farea(F_MASTER, 400, 18, 54, 32); chave(410, 20, fx_on);
-    const WCHAR *m = fx_lento ? L"Pesaram demais para este PC: desliguei para a voz não picotar" : fx_msg[0] ? fx_msg : fx_on ? L"Entram depois da limpeza da voz, de cima para baixo" : L"Tudo desligado: só o som do Linharty Voz";
+    const WCHAR *m = fx_lento ? L"Pesaram demais para este PC: desliguei para a voz não picotar" : fx_msg[0] ? fx_msg : fx_on ? L"Entram depois da limpeza da voz, de cima para baixo" : L"Tudo desligado: só o som do LinVoice";
     text(m, 18, 42, 434, 20, 12.5f, FALSE, fx_lento || fx_msg[0] ? WARN : DIM, 0);
     for (int i = 0; i < nslot; i++) { Slot *s = slots + i; float y = 74 + i*48.0f; int b = F_L0 + i*4; BOOL v = s->on && fx_on;
         box(18, y, 434, 42, 11, CARD); farea(b, 24, y+4, 54, 34); chave(30, y+9, s->on);
@@ -151,8 +151,8 @@ static LRESULT CALLBACK fx_proc(HWND h, UINT m, WPARAM w, LPARAM l) {
 static void fx_show(void) {
     if (!fxw) { FS_ = S; RECT r = {0, 0, (LONG)(FX_W*S), (LONG)(FX_H*S)}, q; DWORD ws = WS_CAPTION|WS_SYSMENU; AdjustWindowRectExForDpi(&r, ws, FALSE, 0, GetDpiForWindow(hw)); GetWindowRect(hw, &q); int ww = r.right-r.left, x = q.left - ww - 8; if (x < 0) x = q.right + 8;
         HMONITOR mo = MonitorFromWindow(hw, MONITOR_DEFAULTTONEAREST); MONITORINFO mi = {sizeof mi}; GetMonitorInfoW(mo, &mi); if (x + ww > mi.rcWork.right) x = mi.rcWork.right - ww; if (x < mi.rcWork.left) x = mi.rcWork.left;
-        fxw = CreateWindowExW(0, L"LinhartyFx", L"Plugins do Linharty Voz", ws, x, q.top, ww, r.bottom-r.top, hw, 0, fx_hi, 0);
-        HMODULE dw = GetModuleHandleW(L"dwmapi.dll"); HRESULT (WINAPI *f)(HWND, DWORD, LPCVOID, DWORD) = dw ? (void*)GetProcAddress(dw, "DwmSetWindowAttribute") : NULL; BOOL t = 1; COLORREF c = 0x001C1817; if (f) { f(fxw, 20, &t, 4); f(fxw, 35, &c, 4); } }
+        fxw = CreateWindowExW(0, L"LinhartyFx", L"Plugins do LinVoice", ws, x, q.top, ww, r.bottom-r.top, hw, 0, fx_hi, 0);
+        HMODULE dw = GetModuleHandleW(L"dwmapi.dll"); HRESULT (WINAPI *f)(HWND, DWORD, LPCVOID, DWORD) = dw ? (void*)GetProcAddress(dw, "DwmSetWindowAttribute") : NULL; BOOL t = 1; COLORREF c = 0x00111111; if (f) { f(fxw, 20, &t, 4); f(fxw, 35, &c, 4); } }
     ShowWindow(fxw, SW_SHOW); SetForegroundWindow(fxw);
 }
 static void fx_load_cfg(HINSTANCE hi, HICON ic) {

@@ -1,4 +1,4 @@
-/* Linharty Voz - motor de audio (48 kHz, mono, blocos de 480 amostras = 10 ms) */
+/* LinVoice - motor de audio (48 kHz, mono, blocos de 480 amostras = 10 ms) */
 #ifndef DSP_H
 #define DSP_H
 #define FR 480
