@@ -1,7 +1,7 @@
 /* Linharty Voz - instalacao, atalhos e atualizacao (incluido por main.c) */
 #include <winhttp.h>
 #include <bcrypt.h>
-#define VERSAO L"1.3.1"
+#define VERSAO L"1.4.0"
 #ifndef BASE_HOST
 #define BASE_HOST L"raw.githubusercontent.com"
 #define BASE_PATH L"/linharty/linharty-voz/main/"

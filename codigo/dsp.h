@@ -18,6 +18,7 @@ typedef struct {
     volatile int   voice;        /* V_* */
 } DspParams;
 struct Nn;
+extern void (*volatile dsp_fx)(float *x, int n);   /* plugins: depois da limpeza, antes do nivelador */
 Dsp  *dsp_create(void);
 void  dsp_set_nn(Dsp *d, struct Nn *n);   /* NULL = modo leve (RNNoise) */
 void  dsp_destroy(Dsp *d);

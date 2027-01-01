@@ -48,6 +48,7 @@ static const float STYLE[3][NBANDS] = {
  /* radio   */ {0,2,4,4.5f,4,3,1,-1.5f,-3,-3.5f,-3,-1.5f,-.5f,0,.5f,1,2,3,3,3,2.5f,2,2,1.5f,0},
  /* jogo    */ {-6,-6,-5,-4,-3,-2.5f,-2.5f,-3,-3,-3,-2,-.5f,.5f,1.5f,2.5f,4,5,5,4.5f,3.5f,2,1,0,0,0}};
 
+void (*volatile dsp_fx)(float*,int);
 static float db2lin(float d){ return powf(10.0f,d*0.05f); }
 static float lin2db(float x){ return 20.0f*log10f(x+1e-9f); }
 static float clampf(float x,float a,float b){ return x<a?a:x>b?b:x; }
@@ -192,6 +193,7 @@ void dsp_process(Dsp *d,const DspParams *p,const float *in,float *out){
     d->vads[0]=vad; d->vad=vad;
     e=0; for(int i=0;i<FR;i++) e+=den[i]*den[i];
     spectral(d,p,den,cur,d->run>3);
+    if(dsp_fx) dsp_fx(cur,FR);
 
     /* nivelador: mede so a fala; no silencio segura o ganho */
     e=0; for(int i=0;i<FR;i++) e+=cur[i]*cur[i];

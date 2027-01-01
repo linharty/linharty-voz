@@ -1,1 +1,1 @@
-{"v": "1.3.1", "exe": "LinhartyVoz.exe", "sha256": "54b6fea777928f6b93016d7ea39d1c89b530cde6d84304ed7b8c235922b0649a", "tam": 23830016, "notas": "Corrige o chiado constante quando você está calado (Discord sempre verde)."}
+{"v": "1.4.0", "exe": "LinhartyVoz.exe", "sha256": "d42c9b3683b04c09ef02e8452188a7710ac0233a5717d44a3c7938f472aeabd0", "tam": 23850496, "notas": "Agora abre plugins VST dentro do programa, com a montagem do vídeo."}

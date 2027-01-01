@@ -25,6 +25,7 @@
 #include "dsp.h"
 #include "nn.h"
 #include "sistema.h"
+#include "vst.h"
 
 /* ------------------------------------------------ GDI+ (API C) */
 typedef void *GP; typedef float REAL; typedef unsigned ARGB;
@@ -63,7 +64,7 @@ static float vu_in = -60, vu_out = -60, shown_gain;
 static float blk[FR]; static int nblk;
 static float *recA, *recB; static volatile LONG tstate; /* 0 parado 1 gravando 2 pronto 3 tocando 4 fim */
 static volatile LONG tpos; static BOOL has_rec, autostart; static int winvol = -1;
-static volatile LONG relearn; static BOOL told_tray, in_menu;
+static volatile float fx_ult; static volatile LONG relearn; static BOOL told_tray, in_menu;
 
 /* ------------------------------------------------ audio */
 static void push_block(void) {
@@ -71,7 +72,7 @@ static void push_block(void) {
     if (InterlockedExchange(&relearn, 0)) { static Dsp *old; Dsp *n = dsp_create(); if (n) { dsp_set_nn(n, dsp_using_nn(dsp) ? rede : NULL); dsp_destroy(old); old = dsp; dsp = n; } }
     LARGE_INTEGER t0, t1, fq; QueryPerformanceFrequency(&fq); QueryPerformanceCounter(&t0);
     dsp_process(dsp, &P, blk, out);
-    QueryPerformanceCounter(&t1); rede_ms += ((float)(1000.0*(t1.QuadPart-t0.QuadPart)/fq.QuadPart) - rede_ms) * 0.01f;
+    QueryPerformanceCounter(&t1); rede_ms += ((float)(1000.0*(t1.QuadPart-t0.QuadPart)/fq.QuadPart) - fx_ult - rede_ms) * 0.01f;
     /* PC sobrecarregado: cai para a rede leve em vez de picotar a voz */
     static int lento; lento = rede_ms > 7.5f ? lento + 1 : 0; if (lento > 300 && dsp_using_nn(dsp)) { dsp_set_nn(dsp, NULL); rede_lenta = 1; }
     if (tstate == 1) {
@@ -272,7 +273,7 @@ static void text(const WCHAR *s, float x, float y, float w, float h, float sz, B
     GdipCreateSolidFill(c, &b); GdipDrawString(g, s, -1, f, &r, sf, b);
     GdipDeleteBrush(b); GdipDeleteStringFormat(sf); GdipDeleteFont(f);
 }
-enum { I_NONE, I_TOGGLE, I_MIC, I_VOL, I_V0, I_V1, I_V2, I_S0, I_S1, I_S2, I_S3, I_S4, I_S5, I_S6, I_FAR, I_TEST, I_OPEN, I_RELEARN, I_AUTO, I_CABLE, I_UPD, I_N };
+enum { I_NONE, I_TOGGLE, I_MIC, I_VOL, I_V0, I_V1, I_V2, I_S0, I_S1, I_S2, I_S3, I_S4, I_S5, I_S6, I_FAR, I_TEST, I_OPEN, I_RELEARN, I_AUTO, I_CABLE, I_UPD, I_FX, I_N };
 static struct { float x, y, w, h; } hit[I_N]; static int hot, drag;
 static void area(int i, float x, float y, float w, float h) { hit[i].x = x; hit[i].y = y; hit[i].w = w; hit[i].h = h; }
 static void button(int id, const WCHAR *s, float x, float y, float w, float h, BOOL pri) {
@@ -286,6 +287,7 @@ static void meter(const WCHAR *n, float y, float db, ARGB c) {
 static const WCHAR *SN[7] = {L"Volume", L"Potência", L"Grave", L"Tirar ruído", L"Tirar eco", L"Corrigir timbre", L"Brilho"};
 static float sget(int i) { return i == 0 ? P.volume : i == 1 ? P.power : i == 2 ? P.bass : i == 3 ? P.noise : i == 4 ? P.echo : i == 5 ? P.tone : P.shine; }
 static void sset(int i, float v) { v = clampf1(v, 0, 1); if (i == 0) P.volume = v; else if (i == 1) P.power = v; else if (i == 2) P.bass = v; else if (i == 3) P.noise = v; else if (i == 4) P.echo = v; else if (i == 5) P.tone = v; else P.shine = v; }
+#include "plug.h"
 static void paint(HDC dc) {
     WCHAR b[160]; memset(hit, 0, sizeof hit); GdipCreateFromHDC(dc, &g); GdipSetSmoothingMode(g, 4); GdipSetTextRenderingHint(g, 4);
     box(-4, -4, W0+8, H0+8, 1, BG);
@@ -309,6 +311,8 @@ static void paint(HDC dc) {
     } else if (winvol >= 0) text(L"Volume no Windows: ok", 32, 195, 250, 22, 12, FALSE, DIM, 0);
     /* estilo */
     text(L"Estilo da voz", 18, 234, 200, 20, 12, FALSE, DIM, 0);
+    { int k = 0; for (int i = 0; i < nslot; i++) k += slots[i].on; if (fx_on && !fx_lento && k) swprintf(b, 160, L"Plugins: %d ligado%ls", k, k > 1 ? L"s" : L""); else wcscpy(b, L"Plugins: desligados");
+      button(I_FX, b, 262, 229, 160, 23, FALSE); }
     static const WCHAR *vn[3] = {L"Natural", L"Rádio", L"Jogo"};
     for (int i = 0; i < 3; i++) { float x = 18 + i*137.0f; BOOL on = P.voice == i; area(I_V0+i, x, 256, 130, 36);
         box(x, 256, 130, 36, 10, on ? ACC : hot == I_V0+i ? 0xFF3D4049 : CARD); text(vn[i], x, 257, 130, 36, 13.5f, on, on ? 0xFF1B1310 : TXT, 1); }
@@ -348,7 +352,7 @@ static void paint(HDC dc) {
 /* ------------------------------------------------ janela */
 #define WM_TRAY (WM_APP+1)
 #define WM_SHOWME (WM_APP+2)
-static NOTIFYICONDATAW nid; static ULONGLONG nasceu; static BOOL teste_queda; static UINT taskbar_msg;
+static NOTIFYICONDATAW nid; static ULONGLONG nasceu; static BOOL teste_queda, saindo; static UINT taskbar_msg;
 static void tray_add(void) { Shell_NotifyIconW(NIM_ADD, &nid); }
 static void mic_menu(void) {
     enumerate(); HMENU m = CreatePopupMenu();
@@ -361,7 +365,7 @@ static void mic_menu(void) {
 static int at(LPARAM l) { float x = GET_X_LPARAM(l)/S, y = GET_Y_LPARAM(l)/S; for (int i = 1; i < I_N; i++) if (hit[i].w > 0 && x >= hit[i].x && x < hit[i].x+hit[i].w && y >= hit[i].y && y < hit[i].y+hit[i].h) return i; return 0; }
 static void show(void) { ShowWindow(hw, SW_SHOW); ShowWindow(hw, SW_RESTORE); SetForegroundWindow(hw); read_winvol(); }
 static void click(int i) {
-    if (i == I_TOGGLE) enabled = !enabled; else if (i == I_MIC) { mic_menu(); return; } else if (i == I_VOL) max_winvol(); else if (i == I_FAR) P.longe = !P.longe; else if (i == I_UPD) { if (upd == U_NOVA) atualiza(); else procura(TRUE); return; }
+    if (i == I_TOGGLE) enabled = !enabled; else if (i == I_MIC) { mic_menu(); return; } else if (i == I_VOL) max_winvol(); else if (i == I_FAR) P.longe = !P.longe; else if (i == I_FX) { fx_show(); return; } else if (i == I_UPD) { if (upd == U_NOVA) atualiza(); else procura(TRUE); return; }
     else if (i >= I_V0 && i <= I_V2) P.voice = i - I_V0;
     else if (i == I_TEST) { if (tstate == 0 && cap_on) { tpos = 0; tstate = 1; } else if (tstate == 3) tstate = 4; }
     else if (i == I_OPEN) ShellExecuteW(hw, L"open", dir, 0, 0, SW_SHOW); else if (i == I_RELEARN) { relearn = 1; WritePrivateProfileStringW(L"voz", L"perfil", NULL, ini); return; }
@@ -382,7 +386,8 @@ static LRESULT CALLBACK proc(HWND h, UINT m, WPARAM w, LPARAM l) {
         if (tstate == 4 && test_on) { ma_device_uninit(&dtest); test_on = FALSE; tstate = 0; }
         if (n % 50 == 0) { BOOL stuck = cap_on && last == ticks; last = ticks; if (!out_on && cap_on && !in_menu) { enumerate(); if (cable >= 0) restart_req = 1; }
             if (!in_menu && (restart_req || stuck || !cap_on)) { if (tstate == 1) tstate = 0; if (tstate == 0) audio_start(); } }
-        if (n % 1500 == 0) save_cfg();
+        if (n % 1500 == 0) { save_cfg(); fx_save(); }
+        fx_tick();
         if (teste_queda && GetTickCount64() - nasceu > 32000) RaiseException(0xE0000001, 0, 0, NULL);
         if (n == 250 || n % 540000 == 0) procura(FALSE);   /* ao abrir e a cada 6 h */
         { static LONG avisou; if (upd == U_NOVA && !avisou) { avisou = 1; if (!IsWindowVisible(h)) { nid.uFlags |= NIF_INFO; swprintf(nid.szInfoTitle, 64, L"Linharty Voz %ls disponível", upd_v); wcsncpy(nid.szInfo, upd_notas[0] ? upd_notas : L"Abra o programa e clique em Atualizar.", 200); Shell_NotifyIconW(NIM_MODIFY, &nid); nid.uFlags &= ~NIF_INFO; } } }
@@ -404,8 +409,8 @@ static LRESULT CALLBACK proc(HWND h, UINT m, WPARAM w, LPARAM l) {
             POINT p; GetCursorPos(&p); SetForegroundWindow(h); int r = TrackPopupMenu(mn, TPM_RETURNCMD, p.x, p.y, 0, h, 0); DestroyMenu(mn); if (r == 1) show(); if (r == 2) click(I_TOGGLE); if (r == 3) DestroyWindow(h); }
         return 0;
     case WM_CLOSE: ShowWindow(h, SW_HIDE); if (!told_tray) { told_tray = TRUE; nid.uFlags |= NIF_INFO; wcscpy(nid.szInfoTitle, L"Continuo funcionando"); wcscpy(nid.szInfo, L"O Linharty Voz está aqui na bandeja. Para encerrar, clique com o botão direito e escolha Sair."); Shell_NotifyIconW(NIM_MODIFY, &nid); nid.uFlags &= ~NIF_INFO; } save_cfg(); return 0;
-    case WM_ENDSESSION: if (w) save_cfg(); return 0;
-    case WM_DESTROY: KillTimer(h, 1); save_cfg(); Shell_NotifyIconW(NIM_DELETE, &nid); if (test_on) ma_device_uninit(&dtest); audio_stop(); PostQuitMessage(0); return 0;
+    case WM_ENDSESSION: if (w) { save_cfg(); fx_save(); } return 0;
+    case WM_DESTROY: saindo = TRUE; KillTimer(h, 1); save_cfg(); fx_save(); Shell_NotifyIconW(NIM_DELETE, &nid); if (test_on) ma_device_uninit(&dtest); audio_stop(); PostQuitMessage(0); return 0;
     }
     return DefWindowProcW(h, m, w, l);
 }
@@ -414,11 +419,13 @@ static GP font(int id) { HRSRC r = FindResourceW(0, MAKEINTRESOURCEW(id), (LPCWS
 /* se algo der errado: anota o motivo e volta sozinho, para voce nao ficar mudo no jogo */
 static LONG WINAPI caiu(EXCEPTION_POINTERS *e) {
     static LONG uma; if (InterlockedExchange(&uma, 1)) return EXCEPTION_EXECUTE_HANDLER;
+    if (saindo) TerminateProcess(GetCurrentProcess(), 0);
     WCHAR f[MAX_PATH + 16], me[MAX_PATH], c[MAX_PATH + 32]; _snwprintf(f, MAX_PATH + 16, L"%ls\\erro.txt", dir); GetModuleFileNameW(NULL, me, MAX_PATH);
     HANDLE h = CreateFileW(f, FILE_APPEND_DATA, 7, 0, OPEN_ALWAYS, 0, 0); if (h != INVALID_HANDLE_VALUE) { char b[200]; SYSTEMTIME t; GetLocalTime(&t); DWORD w;
         HMODULE m = NULL; GetModuleHandleExW(6, (LPCWSTR)e->ExceptionRecord->ExceptionAddress, &m); char mn[64] = ""; WCHAR mw[MAX_PATH] = L""; if (m) GetModuleFileNameW(m, mw, MAX_PATH); WCHAR *q = wcsrchr(mw, '\\'); if (q) WideCharToMultiByte(CP_UTF8, 0, q + 1, -1, mn, 64, 0, 0);
         int n = snprintf(b, 200, "%04d-%02d-%02d %02d:%02d:%02d %ls codigo %08lx em %s+%llx\r\n", t.wYear, t.wMonth, t.wDay, t.wHour, t.wMinute, t.wSecond, VERSAO, (unsigned long)e->ExceptionRecord->ExceptionCode, mn, (unsigned long long)((char*)e->ExceptionRecord->ExceptionAddress - (char*)m)); WriteFile(h, b, (DWORD)n, &w, 0); CloseHandle(h); }
-    if (GetTickCount64() - nasceu > 30000) { Shell_NotifyIconW(NIM_DELETE, &nid); STARTUPINFOW si = {sizeof si}; PROCESS_INFORMATION pi; _snwprintf(c, MAX_PATH + 32, L"\"%ls\" --bandeja --voltou", me); CreateProcessW(me, c, 0, 0, FALSE, 0, 0, 0, &si, &pi); }
+    BOOL foi = fx_culpado(e->ExceptionRecord->ExceptionAddress);
+    if (foi || GetTickCount64() - nasceu > 30000) { Shell_NotifyIconW(NIM_DELETE, &nid); STARTUPINFOW si = {sizeof si}; PROCESS_INFORMATION pi; _snwprintf(c, MAX_PATH + 32, L"\"%ls\" --bandeja --voltou", me); CreateProcessW(me, c, 0, 0, FALSE, 0, 0, 0, &si, &pi); }
     TerminateProcess(GetCurrentProcess(), 1); return EXCEPTION_EXECUTE_HANDLER;
 }
 int WINAPI wWinMain(HINSTANCE hi, HINSTANCE p0, LPWSTR cmd, int sw) {
@@ -437,6 +444,7 @@ int WINAPI wWinMain(HINSTANCE hi, HINSTANCE p0, LPWSTR cmd, int sw) {
     rede = carrega_rede(); dsp_set_nn(dsp, rede);
     load_cfg(); ma_backend be[] = {ma_backend_wasapi}; ctx_ok = ma_context_init(be, 1, NULL, &ctx) == MA_SUCCESS;
     WNDCLASSEXW wc = {sizeof wc}; wc.lpfnWndProc = proc; wc.hInstance = hi; wc.lpszClassName = L"LinhartyVoz"; wc.hIcon = LoadIconW(hi, MAKEINTRESOURCEW(1)); wc.hIconSm = wc.hIcon; RegisterClassExW(&wc);
+    fx_load_cfg(hi, wc.hIcon);
     S = GetDpiForSystem()/96.0f; RECT wa; SystemParametersInfoW(SPI_GETWORKAREA, 0, &wa, 0);
     DWORD ws = WS_OVERLAPPED|WS_CAPTION|WS_SYSMENU|WS_MINIMIZEBOX; RECT r = {0, 0, (LONG)(W0*S), (LONG)(H0*S)}; AdjustWindowRectExForDpi(&r, ws, FALSE, 0, (UINT)(S*96));
     int ww = r.right-r.left, wh = r.bottom-r.top, y = wa.top + (wa.bottom-wa.top-wh)/2; 
@@ -448,5 +456,6 @@ int WINAPI wWinMain(HINSTANCE hi, HINSTANCE p0, LPWSTR cmd, int sw) {
     audio_start(); SetTimer(hw, 1, 40, NULL); if (!wcsstr(cmd, L"--bandeja")) show();
     MSG ms; while (GetMessageW(&ms, 0, 0, 0) > 0) { TranslateMessage(&ms); DispatchMessageW(&ms); }
     if (ctx_ok) ma_context_uninit(&ctx);
+    TerminateProcess(GetCurrentProcess(), 0);   /* nao deixa um plugin travar a saida */
     return 0;
 }
